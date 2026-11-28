@@ -1,0 +1,11 @@
+services:
+  hellopay:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Optional. Empty means the app uses browser speech and the rules parser.
+      # Docker Compose reads it from .env if that file exists, and it is fine if it doesn't.
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - PORT=3000
+    restart: unless-stopped

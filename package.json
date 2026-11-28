@@ -1,0 +1,31 @@
+{
+  "name": "hellopay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Voice-first wage diary for daily wage workers. Speak your day's work, HelloPay keeps the hisaab.",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n server,client \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite",
+    "build": "vite build && esbuild server/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/server.mjs",
+    "start": "node dist/server.mjs",
+    "test": "tsx server/selftest.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "19.2.9",
+    "react-dom": "19.2.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "concurrently": "^9.2.0",
+    "esbuild": "0.27.7",
+    "tsx": "^4.20.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

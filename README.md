@@ -2,20 +2,19 @@
 
 **A voice-first diary of work and wages for daily wage labourers.**
 
-Every evening the worker speaks two lines, and Hazri Khata keeps a record of every day he worked and every rupee he is still owed. Real use is a missed call or a WhatsApp voice note. This repo is a **working web prototype** that simulates that call in the browser.
+Every evening the worker speaks two lines, and HelloPay keeps a record of every day he worked and every rupee he is still owed. Real use is a missed call or a WhatsApp voice note. This repo is a **working web prototype** that simulates that call in the browser.
 
-Built for the **Wispr Flow hackathon**. Speech-to-text runs on the **Wispr Flow API**.
 
-> **Hazri Khata:** "Ramesh ji, aaj ka hisaab boliye."
+> **HelloPay:** "Ramesh ji, aaj ka hisaab boliye."
 >
 > **Ramesh:** "Aaj Sharma thekedar ki Morar wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile."
 > *(Today I worked at Sharma thekedar's Morar site. The daily wage was 600, I got 300.)*
 >
-> **Hazri Khata:** "Aaj, Sharma ji, Morar site. Dihadi chhe sau, mile teen sau. Sahi hai?"
+> **HelloPay:** "Aaj, Sharma ji, Morar site. Dihadi chhe sau, mile teen sau. Sahi hai?"
 >
 > **Ramesh:** "Haan."
 >
-> **Hazri Khata:** "Sharma ji pe ab kul attharah sau baaki."
+> **HelloPay:** "Sharma ji pe ab kul attharah sau baaki."
 > *(Sharma ji now owes you 1,800 in total.)*
 
 ---
@@ -69,7 +68,7 @@ The screen shows **a phone on a call (left)** and **the worker's khata (right)**
 
 ### Voice flow
 
-1. **First call.** *"Namaste, Hazri Khata mein swagat hai. Aapki awaaz sirf aapke hisaab ke liye record hogi, theek hai?"* If he says "nahi", we keep text only and no audio. Then: *"Apna naam boliye."*
+1. **First call.** *"Namaste, HelloPay mein swagat hai. Aapki awaaz sirf aapke hisaab ke liye record hogi, theek hai?"* If he says "nahi", we keep text only and no audio. Then: *"Apna naam boliye."*
 2. **Every call after that.** *"Ramesh ji, aaj ka hisaab boliye."*
 3. **Understanding.** Speech-to-text, then **one LLM call** (temperature 0) that returns strict JSON: an intent plus a list of entries. *"Somvaar se budhvaar Verma ke yahan, roz paanch sau"* becomes three entries. Plain code then checks every field.
 4. **Read back before saving**, with amounts in words: *"Aaj, Sharma ji, Morar site. Dihadi chhe sau, mile teen sau. Sahi hai?"*
