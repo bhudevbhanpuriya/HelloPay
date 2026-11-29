@@ -4,9 +4,11 @@
 // "पक्का हो गया।") are voiced ahead of time and kept on disk, so most replies
 // start at once. Live requests always go before the ones prepared in advance.
 
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { DATA_DIR } from "./db.ts";
 import * as sarvam from "./sarvam.ts";
 
@@ -15,6 +17,7 @@ export interface Voice { buf: Buffer; mime: string }
 const DIR = path.join(DATA_DIR, "tts");
 const memory = new Map<string, Promise<Voice>>();
 const MAX_MEMORY = 600;
+const runFile = promisify(execFile);
 // Two lanes: replies the worker is waiting for, and lines prepared in the background.
 const lanes = {
   now: { limit: 4, running: 0, waiting: [] as (() => void)[] },
@@ -96,4 +99,22 @@ export function voice(text: string, priority: "now" | "later" = "now"): Promise<
 export function start(texts: string[], priority: "now" | "later" = "now") {
   if (!sarvam.hasSarvam()) return;
   for (const t of texts) voice(t, priority).catch((e) => console.warn("[tts]", (e as Error).message));
+}
+
+/** Synthesize demo replies locally without using an API key or writing files. */
+export async function demoVoice(text: string): Promise<Voice> {
+  if (lanes.now.waiting.length >= 16) throw new Error("Demo voice queue is full");
+  return slot(text, "now", async () => {
+    const { stdout } = await runFile("espeak-ng", ["-v", "hi", "--stdout", "--", text], {
+      encoding: "buffer", timeout: 5000, maxBuffer: 4 * 1024 * 1024,
+    });
+    // eSpeak writes placeholder sizes when streaming to stdout. The browser gets a complete WAV.
+    const waveHeaderSize = 44;
+    if (stdout.length <= waveHeaderSize || stdout.toString("ascii", 36, 40) !== "data") {
+      throw new Error("Demo voice returned invalid audio");
+    }
+    stdout.writeUInt32LE(stdout.length - 8, 4);
+    stdout.writeUInt32LE(stdout.length - waveHeaderSize, 40);
+    return { buf: stdout, mime: "audio/wav" };
+  });
 }

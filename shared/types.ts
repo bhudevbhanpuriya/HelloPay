@@ -88,7 +88,9 @@ export interface VoiceResponse {
 
 export interface AppConfig {
   sarvam: boolean;
+  serverVoice?: boolean;
   streaming: boolean; // live speech-to-text over a WebSocket (Sarvam realtime)
   build: string | null; // name of the current client bundle, to reload stale tabs
   callbackNumber?: string | null;
+  publicDemo?: boolean;
 }

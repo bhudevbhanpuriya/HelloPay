@@ -1,0 +1,34 @@
+name: hellopay-demo
+
+services:
+  app:
+    build:
+      context: .
+      target: demo
+    environment:
+      HELLOPAY_PUBLIC_DEMO: "1"
+    user: node
+    read_only: true
+    tmpfs:
+      - /app/data:size=32m,mode=0700,uid=1000,gid=1000
+    networks: [demo]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/config').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://app:3000"]
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [demo, outbound]
+    restart: unless-stopped
+
+networks:
+  demo:
+    internal: true
+  outbound:

@@ -24,7 +24,7 @@ interface Msg {
 interface Props {
   worker: Worker;
   mode: Mode;
-  sarvamVoice: boolean;
+  serverVoice: boolean;
   live: boolean; // stream to Sarvam realtime while he speaks
   onResponse: (r: VoiceResponse) => void;
   onFallback: (reason: string) => void;
@@ -56,7 +56,7 @@ let nextId = 1;
 const clock = () => new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false });
 const fmtClock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 
-export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, onResponse, onFallback, onShikayat, onCallChange }: Props) {
+export default function PhonePanel({ worker, mode, serverVoice, live: liveMode, onResponse, onFallback, onShikayat, onCallChange }: Props) {
   const [active, setActive] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [phase, setPhaseState] = useState<Phase>("idle");
@@ -94,10 +94,10 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const quietWarned = useRef(false);
   const lastSecond = useRef(-1);
   const modeRef = useRef(mode);
-  const sarvamVoiceRef = useRef(sarvamVoice);
+  const serverVoiceRef = useRef(serverVoice);
   const autoRef = useRef(autoListen);
   modeRef.current = mode;
-  sarvamVoiceRef.current = sarvamVoice;
+  serverVoiceRef.current = serverVoice;
   autoRef.current = autoListen && !manualStart;
   const scroller = useRef<HTMLDivElement>(null);
   const callTitle = useRef<HTMLSpanElement>(null);
@@ -108,7 +108,7 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const setPhase = (p: Phase) => { phaseRef.current = p; setPhaseState(p); };
   const phaseNow = (): Phase => phaseRef.current;
   const partsFor = (m: Msg): Part[] =>
-    (m.parts?.length ? m.parts : [m.speak ?? ""]).map((text) => ({ text, url: sarvamVoiceRef.current ? `/api/tts?text=${encodeURIComponent(text)}` : null }));
+    (m.parts?.length ? m.parts : [m.speak ?? ""]).map((text) => ({ text, url: serverVoiceRef.current ? `/api/tts?text=${encodeURIComponent(text)}` : null }));
 
   useEffect(() => onSpeakingChange((on) => { speakingRef.current = on; setSpeakingState(on); }), []);
   useEffect(() => {
@@ -421,7 +421,7 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     setPhase("thinking");
     if (!manual && modeRef.current !== "type") await openMic();
     if (callGeneration.current !== generation) return;
-    if (!shortcut && !sarvamVoiceRef.current) {
+    if (!shortcut && !serverVoiceRef.current) {
       const hindiVoice = await hasHindiVoice();
       if (callGeneration.current !== generation) return;
       if (!hindiVoice) setWarn("Is browser mein Hindi awaaz nahi hai, isliye jawab screen pe padhiye.");

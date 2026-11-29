@@ -227,6 +227,17 @@ npm test        # parser, ledger, dialogue, and simulated phone webhooks
 npm run check:sarvam   # with a key in .env: tests Sarvam voice, speech-to-text and LLM
 ```
 
+### Share a public sample demo
+
+```bash
+docker compose -f compose.demo.yml up --build -d
+docker compose -f compose.demo.yml logs tunnel
+```
+
+Open the `https://…trycloudflare.com` URL printed in the tunnel logs. The demo uses a shared sample ledger, browser speech or typing for input, and server-generated Hindi audio for replies. Its Docker instance starts with fresh seed data, resets when the app restarts, and runs without the local ledger, recordings, or API keys. The temporary HTTPS link requires this machine and the tunnel to stay online. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+
+Stop sharing with `docker compose -f compose.demo.yml down`.
+
 ### Environment variables
 
 | Variable | Needed? | What it does |

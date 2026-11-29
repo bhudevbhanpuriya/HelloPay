@@ -9,7 +9,7 @@ COPY . .
 RUN npm run build
 
 # Stage 2: the server has no runtime dependencies, so only dist/ is copied
-FROM node:22-alpine
+FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
@@ -17,3 +17,9 @@ ENV NODE_ENV=production \
 COPY --from=build /app/dist ./dist
 EXPOSE 3000
 CMD ["node", "dist/server.mjs"]
+
+FROM runtime AS demo
+RUN apk add --no-cache espeak-ng
+ENV HELLOPAY_DEMO_TTS=1
+
+FROM runtime AS production

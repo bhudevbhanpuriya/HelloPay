@@ -24,6 +24,8 @@ try {
 db.load();
 
 const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DEMO = process.env.HELLOPAY_PUBLIC_DEMO === "1";
+const DEMO_TTS = PUBLIC_DEMO && process.env.HELLOPAY_DEMO_TTS === "1";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIR = process.env.CLIENT_DIR || path.join(here, "client");
 // The client bundle's file name. Tabs running an older bundle reload themselves.
@@ -69,16 +71,16 @@ function keyterms(workerId: string): string[] {
   return [...terms].filter((x) => x.length <= 64).slice(0, 50);
 }
 
-/** GET /api/tts?text=<one sentence> returns Sarvam's voice for it, whole, so it plays without stutter. */
+/** GET /api/tts?text=<one sentence> returns the complete audio for one sentence. */
 async function handleTts(res: http.ServerResponse, text: string) {
-  if (!text || !sarvam.hasSarvam()) return send(res, 404, { error: "Sarvam key not set" });
+  if (!text || (!DEMO_TTS && !sarvam.hasSarvam())) return send(res, 404, { error: "Server voice unavailable" });
   try {
-    const v = await tts.voice(text, "now");
+    const v = DEMO_TTS ? await tts.demoVoice(text) : await tts.voice(text, "now");
     res.writeHead(200, { "Content-Type": v.mime, "Content-Length": v.buf.length, "Cache-Control": "public, max-age=604800, immutable" });
     res.end(v.buf);
   } catch (e) {
-    console.warn("[tts]", (e as Error).message);
-    send(res, 502, { error: "Sarvam voice unavailable" });
+    if (!DEMO_TTS) console.warn("[tts]", (e as Error).message);
+    send(res, 502, { error: "Server voice unavailable" });
   }
 }
 
@@ -109,7 +111,7 @@ async function handleVoice(body: VoiceBody): Promise<VoiceResponse> {
   let notice: string | null = null;
   let sttMs = 0;
 
-  if (body.audio && body.source === "live") {
+  if (body.audio && body.source === "live" && sarvam.hasSarvam()) {
     const buf = Buffer.from(body.audio, "base64");
     const mime = body.mime || "audio/webm";
     if (w.consentAudio && buf.length > 0) {
@@ -152,7 +154,7 @@ async function handleVoice(body: VoiceBody): Promise<VoiceResponse> {
   const llm = sarvam.hasSarvam() ? sarvam.llmExtract : undefined;
   const session = sessionOf(body.session);
   const result = await dialog.turn(w.id, transcript, audioUrl, llm, sarvam.hasSarvam() ? hindiSpelling : undefined, session);
-  console.log(`[turn] ${w.id} via ${sttSource}${sttMs ? ` (${sttMs} ms)` : ""}: ${JSON.stringify(transcript)} -> ${result.state}: ${result.reply.show}`);
+  if (!PUBLIC_DEMO) console.log(`[turn] ${w.id} via ${sttSource}${sttMs ? ` (${sttMs} ms)` : ""}: ${JSON.stringify(transcript)} -> ${result.state}: ${result.reply.show}`);
   // He will probably say "haan" next: get that reply's voice ready while he listens
   const next = dialog.replyIfYes(w.id, session);
   if (next) tts.start(tts.sentences(next), "later");
@@ -199,7 +201,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(result.body);
     }
     if (p === "/api/health") return send(res, 200, { ok: true });
-    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam(), streaming: streamingOn(), build: BUILD, callbackNumber: publicCallbackNumber() } satisfies AppConfig);
+    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam(), serverVoice: DEMO_TTS || sarvam.hasSarvam(), streaming: streamingOn(), build: BUILD, callbackNumber: publicCallbackNumber(), publicDemo: PUBLIC_DEMO } satisfies AppConfig);
     if (p === "/api/workers" && req.method === "GET") return send(res, 200, db.workers());
 
     let m = p.match(/^\/api\/khata\/([\w-]+)$/);
@@ -298,7 +300,7 @@ const server = http.createServer(async (req, res) => {
     m = p.match(/^\/api\/audio\/([\w.-]+)$/);
     if (m && req.method === "GET") {
       const file = path.join(db.AUDIO_DIR, m[1]);
-      if (!fs.existsSync(file)) return send(res, 404, { error: "Not found" });
+      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return send(res, 404, { error: "Not found" });
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream" });
       return fs.createReadStream(file).pipe(res);
     }

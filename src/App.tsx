@@ -138,6 +138,7 @@ export default function App() {
       </header>
 
       <main className="sheet-area">
+        {config?.publicDemo && <p className="note">Public demo with a shared sample ledger. Use fictional names and phone numbers.</p>}
         {stale && (
           <p className="note">App ka naya version aaya hai. <button className="linkbtn" onClick={() => location.reload()}>Reload karein</button></p>
         )}
@@ -149,7 +150,7 @@ export default function App() {
               key={`call-${worker.id}-${epoch}`}
               worker={worker}
               mode={mode}
-              sarvamVoice={!!config?.sarvam}
+              serverVoice={!!(config?.serverVoice ?? config?.sarvam)}
               live={!!config?.streaming && mode === "sarvam"}
               onResponse={onResponse}
               onFallback={onFallback}
