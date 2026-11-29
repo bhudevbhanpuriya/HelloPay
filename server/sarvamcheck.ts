@@ -37,7 +37,7 @@ const timed = async <T>(label: string, fn: () => Promise<T>): Promise<T | null> 
   }
 };
 
-const line = "आज शर्मा ठेकेदार की मुरार वाली साइट पे काम किया, साढ़े छह सौ दिहाड़ी थी, तीन सौ मिले।";
+const line = "आज शर्मा ठेकेदार की घरौंडा वाली साइट पे काम किया, साढ़े छह सौ दिहाड़ी थी, तीन सौ मिले।";
 console.log(`\nSpeaking: ${line}`);
 const voice = await timed("text-to-speech", () => sarvam.tts(line));
 let failed = !voice;
@@ -46,7 +46,7 @@ if (voice) {
   const file = path.join(process.env.DATA_DIR!, `check.${ext}`);
   fs.writeFileSync(file, Buffer.from(voice.audio, "base64"));
   console.log(`        voice: ${voice.mime}, saved to ${file}`);
-  const keyterms = ["Sharma", "शर्मा", "Morar", "मुरार", "Verma", "वर्मा", "Thatipur", "थाटीपुर", "दिहाड़ी", "ठेकेदार"];
+  const keyterms = ["Sharma", "शर्मा", "Gharaunda", "घरौंडा", "Verma", "वर्मा", "Indri", "इंद्री", "दिहाड़ी", "ठेकेदार"];
   const text = await timed("speech-to-text on that audio", () => sarvam.stt(Buffer.from(voice.audio, "base64"), voice.mime, keyterms));
   if (text !== null) {
     console.log(`        heard: ${text}`);

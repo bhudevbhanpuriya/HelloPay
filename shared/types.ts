@@ -1,6 +1,19 @@
 export type PaidType = "cash" | "UPI" | "kharchi" | "advance";
 export type EntryStatus = "pakka" | "kachcha";
 
+export interface EntryAmounts {
+  wage: number;
+  paid: number;
+  paidType: PaidType;
+}
+
+export interface EntryRevision {
+  at: string;
+  before: EntryAmounts;
+  after: EntryAmounts;
+  transcript: string | null;
+}
+
 export interface Worker {
   id: string;
   name: string; // Roman, for screen
@@ -24,20 +37,19 @@ export interface Thekedar {
   siteAddress: string | null;
 }
 
-export interface Entry {
+export interface Entry extends EntryAmounts {
   id: string;
+  kind?: "work" | "payment"; // Older entries are workdays.
   workerId: string;
   thekedarId: string | null; // null for an unclear recording kept as kachcha
   date: string; // YYYY-MM-DD
   site: string;
   workType: string;
-  wage: number;
-  paid: number;
-  paidType: PaidType;
   status: EntryStatus;
   transcript: string;
   audioUrl: string | null;
   createdAt: string;
+  revisions?: EntryRevision[];
 }
 
 export interface ThekedarTotals {
@@ -78,4 +90,5 @@ export interface AppConfig {
   sarvam: boolean;
   streaming: boolean; // live speech-to-text over a WebSocket (Sarvam realtime)
   build: string | null; // name of the current client bundle, to reload stale tabs
+  callbackNumber?: string | null;
 }

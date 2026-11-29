@@ -2,14 +2,14 @@
 
 **A wage diary that daily wage workers fill by speaking.**
 
-Every evening the worker speaks two lines, and HelloPay keeps a record of every day he worked and every rupee he is still owed. Real use is a missed call or a WhatsApp voice note. This repo is a working web prototype that runs that call in the browser.
+Every evening the worker can speak two lines to record a day’s work and see what is still owed. HelloPay runs in the browser and supports an optional missed-call line for registered phones.
 
 > **HelloPay:** "Ramesh ji, aaj ka hisaab boliye."
 >
-> **Ramesh:** "Aaj Sharma thekedar ki Morar wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile."
-> *(Today I worked at Sharma thekedar's Morar site. The daily wage was 600, I got 300.)*
+> **Ramesh:** "Aaj Sharma thekedar ki Gharaunda wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile."
+> *(Today I worked at Sharma thekedar's Gharaunda site. The daily wage was 600, I got 300.)*
 >
-> **HelloPay:** "Aaj, Sharma ji, Morar site. Dihadi chhe sau, mile teen sau. Sahi hai?"
+> **HelloPay:** "Aaj, Sharma ji, Gharaunda site. Dihadi chhe sau, mile teen sau. Sahi hai?"
 >
 > **Ramesh:** "Haan."
 >
@@ -36,7 +36,7 @@ Then open **http://localhost:3000** in **Chrome or Edge**.
 
 You can also tap the mic to speak, hold it down to talk and let go, or tap it while HelloPay is talking to interrupt. Pressing the mic to send always sends what you said. The Space bar works like the mic. A small bar next to the mic shows how loud the mic hears you.
 
-If you can't speak Hindi, tap one of the suggested lines above the mic, or type in the box. For example: `aaj sharma ki morar site pe kaam kiya, 600 dihadi, 300 mile`.
+If you can't speak Hindi, tap one of the suggested lines above the mic, or type in the box. For example: `aaj sharma ki gharaunda site pe kaam kiya, 600 dihadi, 300 mile`.
 
 **Demo shuru se** at the top puts the seed data back.
 
@@ -64,7 +64,7 @@ You can switch between Sarvam, browser and typing with the **Awaaz** menu at the
 
 | Say | What happens |
 |---|---|
-| "Aaj Sharma thekedar ki Morar wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile" | Reads it back, then saves it on "haan" |
+| "Aaj Sharma thekedar ki Gharaunda wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile" | Reads it back, then saves it on "haan" |
 | "Teen sau nahi, chaar sau" (during a readback) | Changes only the paid amount and reads back again |
 | "Mera kitna baaki hai?" | Tells you how much each thekedar owes |
 | "Sharma paise nahi de raha" | Reads out days, earned, paid and owed, then offers a complaint sheet |
@@ -85,8 +85,8 @@ Daily wage labourers do the work but many times don't get the full money, and th
 ## Who we're building for
 
 - Casual labourers are around **one fifth of India's workers** (PLFS 2025). A man earns about **Rs 455 a day**.
-- Construction labourers, masons, helpers and painters around **Gwalior**, many of them migrants. They wait every morning at the labour chowk near our college and change thekedar every few weeks.
-- They speak **Hindi mixed with Bundeli, Bhojpuri or Marwari**, plus English words like "site", "advance" and "payment".
+- Construction labourers, masons, helpers and painters in **Karnal**, in Haryana's rice belt. Many of them are migrants from Bihar and eastern Uttar Pradesh. They wait every morning at a labour chowk and change thekedar every few weeks.
+- They speak **Hindi mixed with Haryanvi, Bhojpuri or Awadhi**, plus English words like "site", "advance" and "payment".
 - Many **can't read or type**. Most have a keypad phone, or one smartphone for the whole family.
 - They call **in the evening, often from somewhere noisy**.
 - Three days of stuck pay is around **Rs 1,300**, a big hole when the house runs on that week's earning.
@@ -94,8 +94,8 @@ Daily wage labourers do the work but many times don't get the full money, and th
 ## Why voice comes first
 
 - **Workers already keep their hisaab by talking.** After a full day of lifting cement bags, no one is going to open an app and fill a form, but saying two lines on a call is easy.
-- **It works on a Rs 1,200 keypad phone** once it runs on a real phone line, with no internet or app install.
-- **It works in whatever he speaks.** The phone number is the login, so there's nothing to type.
+- **It works on a keypad phone** when the missed-call line is configured and reachable from the worker’s phone.
+- **The registered caller number selects the khata** on a callback. The worker can speak in Hindi and use the keypad to confirm.
 - **If we make it an app with text boxes, the people losing the most money will never use it.**
 
 ---
@@ -121,7 +121,10 @@ The screen looks like a bahi khata. On the left is the call, on the right the wo
 - A new entry is highlighted for a moment, so you can see it land.
 - Entries recorded with Sarvam have a play button for the recording.
 - **+ Naya thekedar** adds a thekedar by name, site and phone. With a key, a name typed in English also gets its Hindi spelling, so the voice says it right.
-- A preview of the weekly SMS to the thekedar. It is shown, never sent.
+- Record a late payment by saying “Sharma ji ne aaj 1,000 UPI se diye.” After confirmation it reduces what is owed without adding a workday.
+- Correct a saved amount by saying “Kal ki dihadi 700 thi” or selecting the pencil beside an entry. The old and new amounts stay in the entry history.
+- Ask “Is hafte ka hisaab batao” for this week’s workdays, earnings, payments and current balance. Weeks follow Indian time and start on Monday.
+- Open **Hafte ka hisaab bhejein** to review this week or last week and open WhatsApp or the device’s SMS app with a draft. The worker taps Send in that app. Use **Copy** when the SMS app leaves the draft blank.
 - Labelled as the worker's own record. It is not legal proof.
 
 **Shikayat (complaint) sheet**
@@ -137,7 +140,7 @@ Opens over the call once HelloPay has finished speaking, so closing it carries t
 1. **Greeting.** *"Ramesh ji, aaj ka hisaab boliye."*
 2. **Understanding.** The app picks out the intent, the thekedar, the site, the date or dates, the wage, the amount paid and how it was paid (cash, UPI, kharchi or advance). This is plain code, so it works without any key.
 3. **Ask only what's missing.** If he didn't say what he got, it asks *"Paise kitne mile?"* and nothing else.
-4. **Read back before saving.** Amounts are spoken in words: *"Aaj, Sharma ji, Morar site. Dihadi chhe sau, mile teen sau. Sahi hai?"*
+4. **Read back before saving.** Amounts are spoken in words: *"Aaj, Sharma ji, Gharaunda site. Dihadi chhe sau, mile teen sau. Sahi hai?"*
 5. **Confirm or correct.**
    - "Haan" (or pressing 1) saves it as **pakka** and says the new total.
    - "Nahi" gets *"Kya galat hai?"*
@@ -159,7 +162,7 @@ Opens over the call once HelloPay has finished speaking, so closing it carries t
 | Name spellings | "Sharma", "Sharma ji", "Sharmaji" and "शर्मा" are the same person. A new name is read back once before it is saved. Words like "naye" (new) or "inka naam" (his name) are never taken as a name. |
 | "Ke yahan", "ke vahan", "ke paas" | All mean "at his place", so the word before them is the thekedar. |
 | A polite "jee" | "जी" on its own counts as yes, but "Sharma ji" is still a name. |
-| Site without a name | "Morar wali site" is enough when only one thekedar has a site at Morar. |
+| Site without a name | "Gharaunda wali site" is enough when only one thekedar has a site at Gharaunda. |
 | Two failed readbacks | The **1 Haan / 2 Nahi** buttons come up: *"Sahi hai to 1 dabaiye, galat hai to 2."* |
 | Recordings | Manoj has said no to recordings, so for him we keep text only. |
 
@@ -220,7 +223,7 @@ shared/types.ts          types shared by server and app
 ```bash
 npm install
 npm run dev     # app on http://localhost:5173, API on :3000
-npm test        # 103 checks on the parser and the dialog, no key needed
+npm test        # parser, ledger, dialogue, and simulated phone webhooks
 npm run check:sarvam   # with a key in .env: tests Sarvam voice, speech-to-text and LLM
 ```
 
@@ -232,11 +235,20 @@ npm run check:sarvam   # with a key in .env: tests Sarvam voice, speech-to-text 
 | `PORT` | No | Port inside the container. Default 3000. |
 | `STREAMING` | No | Set to `off` to stop live listening and send each recording after the worker stops talking. |
 
+### Enable missed-call callbacks
+
+1. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` for a voice-capable Twilio number. For callers in India, choose a supported non-Indian Twilio number that the workers can dial. Confirm reachability and enable outbound Voice to India on the Twilio account. [Twilio India voice guidelines](https://www.twilio.com/en-us/guidelines/in/voice)
+2. Set `HELLOPAY_PHONE_PUBLIC_URL` to the public HTTPS origin, such as `https://phone.example.com`. Route only `/api/phone/incoming`, `/api/phone/answer`, and `/api/phone/turn` to HelloPay from that public origin. Keep the demo dashboard private because its ledger endpoints have no sign-in.
+3. Set `HELLOPAY_PHONE_WORKERS` to comma-separated `workerId:phone` pairs. Use the consenting worker’s real E.164 number, such as `ramesh:+91XXXXXXXXXX`, with digits in place of the Xs. Worker IDs come from the ledger.
+4. Set the Twilio number’s incoming Voice webhook to `https://phone.example.com/api/phone/incoming` with method `POST`. HelloPay rejects the incoming ring and calls the registered number back. The callback uses Twilio’s Hindi voice and speech recognition. During a readback, press **1** to confirm or **2** to decline. [Twilio call API](https://www.twilio.com/docs/voice/api/call-resource) · [Twilio speech and keypad input](https://www.twilio.com/docs/voice/twiml/gather)
+
+The browser call works with the phone settings left blank. The callback number appears in the footer when the settings are valid. Preserve `/app/data/db.json` and `/app/data/audio` when recreating an existing Docker container to apply new environment settings.
+
 ## What it depends on
 
 | Service | Cost | If it stops working or gets costly |
 |---|---|---|
-| Browser speech (Chrome, Edge) | Free | Typing still works. On a real phone line this would be replaced by Sarvam anyway. |
+| Browser speech (Chrome, Edge) | Free | Typing still works. The optional phone line uses Twilio speech. |
 | Sarvam speech-to-text | Rs 0.49 per minute for live and regular use alike, Rs 100 free credit on signup | Live listening falls back to sending the recording, and the app falls back to browser speech on its own. Open Indian-language models like AI4Bharat IndicConformer can be self-hosted later. |
 | Sarvam voice | Rs 2 per 1,000 characters | Falls back to the browser's Hindi voice, and the reply is always on screen. |
 | Sarvam LLM | Pay per use | Only a fallback. The rules parser handles the main sentences without it. |
@@ -245,7 +257,7 @@ Prices are from Sarvam's pricing page on 28 Nov 2026. One evening entry is a few
 
 ## Seed data
 
-- 3 workers (Ramesh, Sunita, Manoj), each with 2 thekedars: Sharma (Morar site) and Verma (Thatipur site).
+- 3 workers (Ramesh, Sunita, Manoj), each with 2 thekedars in Karnal district: Sharma (Gharaunda site) and Verma (Indri site). Ramesh is a mason from Siwan in Bihar, Sunita a helper from Gonda in Uttar Pradesh, and Manoj a painter from Nissing near Karnal.
 - **Ramesh** already has **5 days with Sharma at Rs 600**, with **Rs 1,500 paid**.
 - After the demo entry (600 dihadi, 300 mile), Sharma has **6 din, Rs 3,600 banta, Rs 1,800 mila, Rs 1,800 baaki**.
 - Sharma has no phone number saved, so the complaint flow asks for it.
@@ -253,16 +265,13 @@ Prices are from Sarvam's pricing page on 28 Nov 2026. One evening entry is a few
 ## Demo script
 
 1. Pick **Ramesh** and click **Call karein**.
-2. After the greeting, say: *"Aaj Sharma thekedar ki Morar wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile."*
+2. After the greeting, say: *"Aaj Sharma thekedar ki Gharaunda wali site pe kaam kiya, chhe sau dihadi thi, teen sau mile."*
 3. Say **"Haan"** to the readback. You should hear *"Sharma ji pe ab kul attharah sau baaki."*
 4. Ask *"Mera kitna baaki hai?"*
 5. Say *"Sharma paise nahi de raha"*, then "haan", then any 10-digit number, then "haan". The Shikayat sheet opens.
 
 ## Out of scope for the prototype
 
-- Real phone calls and WhatsApp
-- Sending SMS
-- Payments
+- Inbound WhatsApp voice notes
+- Transferring money
 - Login
-
-**After the prototype:** a real missed-call callback and WhatsApp voice-note line, and a weekly SMS to the thekedar with the days and amount, so he can't later say *"itne din kaam hi nahi kiya"*.

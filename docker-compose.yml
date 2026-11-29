@@ -8,6 +8,11 @@ services:
       # Docker Compose reads it from .env if that file exists, and it is fine if it doesn't.
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
       - PORT=3000
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+      - HELLOPAY_PHONE_PUBLIC_URL=${HELLOPAY_PHONE_PUBLIC_URL:-}
+      - HELLOPAY_PHONE_WORKERS=${HELLOPAY_PHONE_WORKERS:-}
     volumes:
       # Sarvam voice clips, kept across rebuilds so the same line is never paid for twice
       - voice-cache:/app/data/tts

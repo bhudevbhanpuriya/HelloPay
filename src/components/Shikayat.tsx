@@ -31,7 +31,7 @@ export default function Shikayat({ khata, thekedarId, onClose }: { khata: Khata;
   }
   const t = tot.thekedar;
   const w = khata.worker;
-  const days = khata.entries.filter((e) => e.thekedarId === thekedarId && e.status === "pakka");
+  const entries = khata.entries.filter((e) => e.thekedarId === thekedarId && e.status === "pakka");
 
   const summary =
     `Shikayat parcha (HelloPay)\n` +
@@ -39,7 +39,7 @@ export default function Shikayat({ khata, thekedarId, onClose }: { khata: Khata;
     `Thekedar: ${t.name} ji, ${t.phone || "phone nahi"}\n` +
     `Site: ${t.site}${t.siteAddress ? `, ${t.siteAddress}` : ""}\n` +
     `${tot.din} din kaam, banta ${rs(tot.banta)}, mila ${rs(tot.mila)}, baaki ${rs(tot.baaki)}\n` +
-    days.map((d) => `${d.date}: dihadi ${rs(d.wage)}, mile ${rs(d.paid)} ${d.paid ? d.paidType : ""}`).join("\n") +
+    entries.map((e) => `${e.date}: ${e.kind === "payment" ? "jama" : `dihadi ${rs(e.wage)}, mile`} ${rs(e.paid)} ${e.paid ? e.paidType : ""}`).join("\n") +
     `\nIndia Labourline: ${LABOURLINE}`;
 
   return (
@@ -62,7 +62,7 @@ export default function Shikayat({ khata, thekedarId, onClose }: { khata: Khata;
             </div>
             <div className="parcha-brand">Hello<em>Pay</em></div>
           </header>
-          <p className="parcha-sub">Banaya: {fmt(new Date().toISOString())}. Yeh worker ka apna record hai. Har din bol kar aur "haan" kehkar pakka kiya gaya.</p>
+          <p className="parcha-sub">Banaya: {fmt(new Date().toISOString())}. Ismein worker ki pakki entries aur darj kiye gaye badlav hain.</p>
 
           <section className="parcha-grid">
             <div className="pbox">
@@ -93,10 +93,18 @@ export default function Shikayat({ khata, thekedarId, onClose }: { khata: Khata;
                 <tr><th>Tareekh / Date</th><th>Site</th><th>Dihadi</th><th>Mile</th><th>Kaise</th><th>Worker ne kya bola / What he said</th></tr>
               </thead>
               <tbody>
-                {days.map((d) => (
+                {entries.map((d) => (
                   <tr key={d.id}>
-                    <td>{day(d.date)}</td><td>{d.site}</td><td>{rs(d.wage)}</td><td>{rs(d.paid)}</td><td>{d.paid ? d.paidType : "-"}</td>
-                    <td className="said"><span lang="hi">{d.transcript}</span> <span className="when">({fmt(d.createdAt)})</span></td>
+                    <td>{day(d.date)}</td><td>{d.site}</td><td>{d.kind === "payment" ? "Jama" : rs(d.wage)}</td><td>{rs(d.paid)}</td><td>{d.paid ? d.paidType : "-"}</td>
+                    <td className="said">
+                      <span lang="hi">{d.transcript}</span> <span className="when">({fmt(d.createdAt)})</span>
+                      {d.revisions?.map((rev, i) => (
+                        <div className="when" key={i}>
+                          Badlav ({fmt(rev.at)}) {d.kind !== "payment" && `${rs(rev.before.wage)} → ${rs(rev.after.wage)} dihadi, `}
+                          {rs(rev.before.paid)} ({rev.before.paidType}) → {rs(rev.after.paid)} ({rev.after.paidType}) mila.
+                        </div>
+                      ))}
+                    </td>
                   </tr>
                 ))}
               </tbody>

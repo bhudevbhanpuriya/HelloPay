@@ -23,7 +23,7 @@ const lanes = {
 // Background lines not started yet, so a live request can pull one into the fast lane
 const queuedLater = new Map<string, () => void>();
 
-/** "आज, शर्मा जी, मुरार साइट। दिहाड़ी छह सौ, मिले तीन सौ। सही है?" -> three sentences. */
+/** "आज, शर्मा जी, घरौंडा साइट। दिहाड़ी छह सौ, मिले तीन सौ। सही है?" -> three sentences. */
 export function sentences(text: string): string[] {
   const out: string[] = [];
   for (const part of text.split(/(?<=[।?!])\s+/)) {

@@ -70,6 +70,7 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const [warn, setWarn] = useState<string | null>(null);
   const [callSecs, setCallSecs] = useState(0);
   const [autoListen, setAutoListen] = useState(true);
+  const [manualStart, setManualStart] = useState(false);
 
   const listener = useRef<BrowserListener | null>(null);
   const liveRef = useRef<LiveListener | null>(null);
@@ -82,6 +83,7 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const turn = useRef<Turn>({ how: "pending", pressAt: 0, startAt: 0, ignoreUp: false, ep: null });
   const phaseRef = useRef<Phase>("idle");
   const activeRef = useRef(false);
+  const callGeneration = useRef(0);
   const speakingRef = useRef(false);
   const startingRef = useRef(false);
   const releasedEarly = useRef(false);
@@ -96,8 +98,10 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const autoRef = useRef(autoListen);
   modeRef.current = mode;
   sarvamVoiceRef.current = sarvamVoice;
-  autoRef.current = autoListen;
+  autoRef.current = autoListen && !manualStart;
   const scroller = useRef<HTMLDivElement>(null);
+  const callTitle = useRef<HTMLSpanElement>(null);
+  const textInput = useRef<HTMLInputElement>(null);
   const micRow = useRef<HTMLDivElement>(null); // the mic meter is drawn straight into the DOM, no re-render
   const tickRef = useRef<() => void>(() => {});
 
@@ -113,12 +117,14 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     return () => clearInterval(t);
   }, [active]);
   useEffect(() => () => { // leaving (worker switched): stop, but keep the mic open for the next call
+    callGeneration.current++;
     stopSpeaking();
     listener.current?.abort();
     liveRef.current?.stop();
     void recorder.current?.stop();
     if (meter.current) clearInterval(meter.current);
     if (activeRef.current) mic.release();
+    activeRef.current = false;
   }, []);
   // Another browser tab: don't keep listening to the room
   useEffect(() => {
@@ -126,7 +132,14 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
   }, []);
-  useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }, [msgs, live, phase]);
+  useEffect(() => {
+    const log = scroller.current;
+    const latest = log?.lastElementChild;
+    if (!log || !latest) return;
+    const start = log.scrollTop + latest.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    const top = latest.clientHeight > log.clientHeight ? start : log.scrollHeight;
+    log.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [msgs, live, phase]);
 
   // ------------------------------------------------------------ speaking
 
@@ -344,6 +357,7 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   // ------------------------------------------------------------ turns
 
   function handle(r: VoiceResponse, heard: string, via?: string) {
+    const generation = callGeneration.current;
     const at = clock();
     const wm: Msg = {
       id: nextId++, who: "worker", show: heard || "(kuch sunai nahi diya)", at,
@@ -363,11 +377,12 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     }
     const spoken = say(am, !r.openShikayat && !r.hangup);
     const afterVoice = Promise.race([spoken, new Promise((res) => setTimeout(res, 9000))]);
-    if (r.openShikayat) { const id = r.openShikayat; void afterVoice.then(() => { if (activeRef.current) onShikayat(id); }); }
-    if (r.hangup) void afterVoice.then(() => { if (activeRef.current) endCall(); });
+    if (r.openShikayat) { const id = r.openShikayat; void afterVoice.then(() => { if (callGeneration.current === generation) onShikayat(id); }); }
+    if (r.hangup) void afterVoice.then(() => { if (callGeneration.current === generation) endCall(); });
   }
 
   async function sendText(text: string, source: "browser" | "typed") {
+    const generation = callGeneration.current;
     unlockAudio();
     autoMisses.current = 0;
     if (phaseNow() === "listening") cancel(null);
@@ -375,17 +390,28 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     stopSpeaking();
     setWarn(null);
     setPhase("thinking");
-    try { handle(await api.voiceText(worker.id, text, source), text); }
-    catch (e) { setWarn(`Server se jawab nahi aaya (${(e as Error).message}).`); }
-    finally { if (phaseNow() === "thinking") setPhase("idle"); }
+    try {
+      const result = await api.voiceText(worker.id, text, source);
+      if (callGeneration.current === generation) handle(result, text);
+    } catch (e) {
+      if (callGeneration.current === generation) setWarn(`Server se jawab nahi aaya (${(e as Error).message}).`);
+    } finally {
+      if (callGeneration.current === generation && phaseNow() === "thinking") setPhase("idle");
+    }
   }
 
-  async function startCall() {
+  async function startCall(shortcut?: string) {
+    if (activeRef.current) return;
+    const generation = ++callGeneration.current;
+    const manual = shortcut !== undefined;
     unlockAudio();
+    setManualStart(manual);
+    autoRef.current = autoListen && !manual;
     setActive(true);
     activeRef.current = true;
     onCallChange(true);
     setMsgs([]);
+    setTyped("");
     setWarn(null);
     setCallSecs(0);
     autoMisses.current = 0;
@@ -393,26 +419,39 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
     quietWarned.current = false;
     dialogState.current = "idle";
     setPhase("thinking");
-    if (modeRef.current !== "type") await openMic();
-    if (!sarvamVoiceRef.current && !(await hasHindiVoice())) {
-      setWarn("Is browser mein Hindi awaaz nahi hai, isliye jawab screen pe padhiye.");
+    if (!manual && modeRef.current !== "type") await openMic();
+    if (callGeneration.current !== generation) return;
+    if (!shortcut && !sarvamVoiceRef.current) {
+      const hindiVoice = await hasHindiVoice();
+      if (callGeneration.current !== generation) return;
+      if (!hindiVoice) setWarn("Is browser mein Hindi awaaz nahi hai, isliye jawab screen pe padhiye.");
     }
     try {
       const g = await api.greet(worker.id);
-      const am: Msg = { id: nextId++, who: "app", show: g.reply.show, speak: g.reply.speak, parts: g.speech, at: clock(), pending: true };
-      preload(partsFor(am));
-      setMsgs([am]);
+      if (callGeneration.current !== generation) return;
       setChips(g.suggestions ?? []);
       setKeypad(false);
       setPhase("idle");
-      void say(am, true);
+      if (shortcut) {
+        callTitle.current?.focus({ preventScroll: true });
+        await sendText(shortcut, "typed");
+        return;
+      }
+      const am: Msg = { id: nextId++, who: "app", show: g.reply.show, speak: g.reply.speak, parts: g.speech, at: clock(), pending: true };
+      preload(partsFor(am));
+      setMsgs([am]);
+      if (manual) textInput.current?.focus();
+      void say(am, !manual);
     } catch (e) {
-      setWarn(`Server se baat nahi hui (${(e as Error).message}).`);
-      setPhase("idle");
+      if (callGeneration.current === generation) {
+        setWarn(`Server se baat nahi hui (${(e as Error).message}).`);
+        setPhase("idle");
+      }
     }
   }
 
   function endCall() {
+    callGeneration.current++;
     stopSpeaking();
     cancel(null);
     if (meter.current) { clearInterval(meter.current); meter.current = null; }
@@ -500,26 +539,25 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
   const waitingForVoice = msgs.some((m) => m.pending);
 
   return (
-    <section className="callbox" aria-label="HelloPay call">
-      <header className={`callbar ${active ? "live" : ""}`}>
-        <span className="callbar-dot" aria-hidden />
-        <span className="callbar-title">{active ? `Call chal rahi hai · ${worker.name}` : "HelloPay hisaab line"}</span>
-        {active && <span className="callbar-time">{fmtClock(callSecs)}</span>}
-        {active && speaking && <span className="callbar-speaking"><Bars level={0.9} /> bol raha hai</span>}
-      </header>
+    <section className={`callbox${active ? " active" : ""}`} aria-label="HelloPay call">
+      {active && (
+        <header className="callbar live">
+          <span className="callbar-dot" aria-hidden />
+          <span className="callbar-title" ref={callTitle} tabIndex={-1}>Call chal rahi hai · {worker.name}</span>
+          <span className="callbar-time">{fmtClock(callSecs)}</span>
+          {speaking && <span className="callbar-speaking"><Bars level={0.9} /> bol raha hai</span>}
+        </header>
+      )}
 
       <div className="calllog" ref={scroller}>
         {!active && (
           <div className="intro">
-            <p className="intro-hi" lang="hi">शाम को एक कॉल,<br />दिन भर का हिसाब।</p>
-            <p className="intro-text">
-              {worker.name} roz shaam ek missed call karta hai. HelloPay wapas call karke poochhta hai ki aaj kahan kaam kiya aur kitne paise mile,
-              aur wahi khate mein likh deta hai.
-            </p>
-            <button className="btn-call" onClick={() => void startCall()}>
-              <Icon name="phone" size={20} /> Call karein
-            </button>
-            <p className="intro-small">Mic ki permission maangega. Hindi mein boliye, ya call ke neeche di gayi lines chhuiye.</p>
+            <h2 className="intro-hi" lang="hi">आज का हिसाब बोलिए</h2>
+            <p className="intro-text">Kahan kaam kiya, kitni dihadi thi aur kitne paise mile, bataiye.</p>
+            <div className="intro-actions">
+              <button className="btn-call" onClick={() => void startCall()}><Icon name="phone" size={18} /> Call karein</button>
+              <button className="act" onClick={() => void startCall("")}><Icon name="keyboard" size={18} /> Likh kar</button>
+            </div>
           </div>
         )}
         {active && msgs.map((m) => (
@@ -551,6 +589,17 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
         {active && live && <article className="line worker live"><p className="line-text">{live}</p></article>}
       </div>
 
+      {!active && (
+        <div className="call-shortcuts">
+          <button onClick={() => void startCall("Jama likho")}>
+            <Icon name="wallet" size={19} /><span>Jama darj karein</span><Icon name="chevronRight" size={16} />
+          </button>
+          <button onClick={() => void startCall("Is hafte ka hisaab batao")}>
+            <Icon name="volume" size={19} /><span>Hafte ka hisaab suniye</span><Icon name="chevronRight" size={16} />
+          </button>
+        </div>
+      )}
+
       {active && (
         <footer className="callctl">
           {warn && (
@@ -566,14 +615,16 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
             </div>
           ) : chips.length > 0 && (
             <div className="saythis">
-              <span className="saythis-label">Bolne ki jagah chhu sakte hain:</span>
-              {chips.map((c) => (
-                <button key={c} className="saythis-btn" onClick={() => void sendText(c, "typed")} disabled={phase === "thinking"}>{c}</button>
-              ))}
+              <span className="saythis-label">Ya inmein se chuniye</span>
+              <div className="saythis-list">
+                {chips.map((c) => (
+                  <button key={c} className="saythis-btn" onClick={() => void sendText(c, "typed")} disabled={phase === "thinking"}>{c}</button>
+                ))}
+              </div>
             </div>
           )}
 
-          {mode !== "type" ? (
+          {mode !== "type" && (
             <div className={`microw ${state}`} ref={micRow}>
               <button
                 className={`micbtn ${state}`}
@@ -592,21 +643,21 @@ export default function PhonePanel({ worker, mode, sarvamVoice, live: liveMode, 
                 <span className="micmeter" title="Mic kitna sun raha hai"><i /></span>
               </div>
             </div>
-          ) : (
-            <p className="notice soft"><Icon name="keyboard" size={16} /> <span>Is browser mein awaaz pehchaanna nahi chalta. Neeche likhiye, ya upar ki line chhuiye.</span></p>
           )}
 
           <div className="typerow">
             <form className="typeform" onSubmit={submitTyped}>
-              <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Ya yahan likhiye..." aria-label="Bolne ki jagah likhiye" />
+              <input ref={textInput} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Likhiye…" aria-label="Bolne ki jagah likhiye" />
               <button type="submit" disabled={phase === "thinking" || !typed.trim()}>Bhejo</button>
             </form>
             <button className="endcall" onClick={endCall}><Icon name="phoneOff" size={18} /> Call band</button>
           </div>
-          <label className="autolisten">
-            <input type="checkbox" checked={autoListen} onChange={(e) => setAutoListen(e.target.checked)} />
-            Jawab ke baad apne aap sunna (asli phone call ki tarah)
-          </label>
+          {mode !== "type" && (
+            <label className="autolisten">
+              <input type="checkbox" checked={autoListen && !manualStart} onChange={(e) => { setManualStart(false); setAutoListen(e.target.checked); }} />
+              Jawab ke baad apne aap sunna
+            </label>
+          )}
         </footer>
       )}
     </section>

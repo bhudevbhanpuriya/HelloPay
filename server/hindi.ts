@@ -93,7 +93,7 @@ export const HINDI_1_99 = [
 const EXTRA_WORDS: Record<string, number> = {
   ek: 1, do: 2, teen: 3, tin: 3, char: 4, chaar: 4, panch: 5, paanch: 5, pach: 5,
   che: 6, chhe: 6, chhah: 6, chah: 6, cheh: 6, chha: 6,
-  sat: 7, saat: 7, aath: 8, ath: 8, nau: 9, no: 9, das: 10,
+  sat: 7, saat: 7, aath: 8, ath: 8, nau: 9, no: 9, das: 10, dus: 10,
   gyarah: 11, gyara: 11, barah: 12, bara: 12, terah: 13, tera: 13, chaudah: 14, chauda: 14,
   pandrah: 15, pandra: 15, solah: 16, sola: 16, satrah: 17, satra: 17,
   attharah: 18, athara: 18, atharah: 18, unnis: 19, unis: 19, bis: 20, bees: 20,

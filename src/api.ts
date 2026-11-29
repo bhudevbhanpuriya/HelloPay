@@ -1,4 +1,4 @@
-import type { AppConfig, Khata, Reply, Thekedar, VoiceResponse, Worker } from "../shared/types.ts";
+import type { AppConfig, EntryAmounts, Khata, Reply, Thekedar, VoiceResponse, Worker } from "../shared/types.ts";
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -32,6 +32,8 @@ export const api = {
   addThekedar: (workerId: string, name: string, site: string, phone: string) => post<{ thekedar: Thekedar; khata: Khata }>("/api/thekedars", { workerId, name, site, phone }),
   updateThekedar: (id: string, change: { name: string; site: string; phone: string }) =>
     call<{ thekedar: Thekedar; khata: Khata }>(`/api/thekedars/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }),
+  reviseEntry: (workerId: string, id: string, version: number, amounts: EntryAmounts) =>
+    call<Khata>(`/api/entries/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workerId, version, ...amounts }) }),
   voiceText: (workerId: string, text: string, source: "browser" | "typed") => post<VoiceResponse>("/api/voice", { workerId, text, source, session: SESSION }),
   voiceAudio: (workerId: string, audio: string, mime: string) => post<VoiceResponse>("/api/voice", { workerId, audio, mime, session: SESSION }),
   // Sarvam already heard him live; the recording only comes along to be kept with the entry

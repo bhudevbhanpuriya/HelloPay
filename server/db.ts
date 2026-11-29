@@ -3,8 +3,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { Entry, Khata, PaidType, Thekedar, ThekedarTotals, Worker } from "../shared/types.ts";
-import { amountHi, normWord } from "./hindi.ts";
+import type { Entry, EntryAmounts, Khata, PaidType, Thekedar, ThekedarTotals, Worker } from "../shared/types.ts";
+import { indiaDate, validAmounts } from "../shared/ledger.ts";
+import { amountHi, normWord, translit } from "./hindi.ts";
 
 /** What the worker said, before it is confirmed and saved as one entry per day. */
 export interface Draft {
@@ -24,7 +25,7 @@ export interface CallState {
   workerId: string;
   key?: string; // worker + browser tab: each tab has its own conversation, the khata is shared
   state: "idle" | "confirm" | "ask_field" | "complaint_confirm" | "complaint_pick" | "complaint_phone" | "complaint_phone_confirm" | "complaint_address"
-    | "add_name" | "add_site" | "add_phone" | "add_confirm";
+    | "add_name" | "add_site" | "add_phone" | "add_confirm" | "payment_field" | "payment_confirm" | "revision_find" | "revision_confirm";
   draft: Draft | null;
   field: "wage" | "paid" | "thekedar" | null;
   retries: number; // failed readbacks for the current draft
@@ -32,6 +33,29 @@ export interface CallState {
   thekedarId: string | null;
   phone: string | null;
   newTh: NewThekedar | null; // a thekedar being added by voice
+  payment?: PaymentDraft;
+  revision?: RevisionDraft;
+}
+
+export interface PaymentDraft {
+  id: string;
+  thekedarId: string | null;
+  date: string | null;
+  paid: number | null;
+  paidType: PaidType;
+  transcript: string;
+  audioUrl: string | null;
+}
+
+export interface RevisionDraft {
+  date: string | null;
+  thekedarId: string | null;
+  changes: Partial<EntryAmounts>;
+  kind?: "work" | "payment";
+  candidates?: string[];
+  entryId?: string;
+  version?: number;
+  transcript: string;
 }
 
 export interface NewThekedar {
@@ -56,16 +80,13 @@ let data: Data;
 export const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** YYYY-MM-DD for a day offset from today, in India time. */
-export function isoDay(offset = 0): string {
-  const d = new Date(Date.now() + 5.5 * 3600_000 + offset * 86400_000);
-  return d.toISOString().slice(0, 10);
-}
+export const isoDay = indiaDate;
 
 function seed(): Data {
   const workers: Worker[] = [
-    { id: "ramesh", name: "Ramesh", nameHi: "रमेश", phone: "9000000001", village: "Gohad, Bhind", workType: "mistri", consentAudio: true },
-    { id: "sunita", name: "Sunita", nameHi: "सुनीता", phone: "9000000002", village: "Dabra, Gwalior", workType: "helper", consentAudio: true },
-    { id: "manoj", name: "Manoj", nameHi: "मनोज", phone: "9000000003", village: "Seondha, Datia", workType: "painter", consentAudio: false },
+    { id: "ramesh", name: "Ramesh", nameHi: "रमेश", phone: "9000000001", village: "Siwan, Bihar", workType: "mistri", consentAudio: true },
+    { id: "sunita", name: "Sunita", nameHi: "सुनीता", phone: "9000000002", village: "Gonda, Uttar Pradesh", workType: "helper", consentAudio: true },
+    { id: "manoj", name: "Manoj", nameHi: "मनोज", phone: "9000000003", village: "Nissing, Karnal", workType: "painter", consentAudio: false },
   ];
   const thekedars: Thekedar[] = [];
   const entries: Entry[] = [];
@@ -73,13 +94,13 @@ function seed(): Data {
     thekedars.push(
       {
         id: `${workerId}_sharma`, workerId, name: "Sharma", nameHi: "शर्मा", aliases: ["sharma", "sharmaji", "sarma"].map(normWord),
-        phone: null, site: "Morar", siteHi: "मुरार", siteAliases: ["morar", "murar", "moraar"].map(normWord),
-        siteAddress: "Naya plot, near Shiv Mandir, Morar, Gwalior",
+        phone: null, site: "Gharaunda", siteHi: "घरौंडा", siteAliases: ["gharaunda", "gharonda", "gharaonda", "घरौंदा"].map((x) => normWord(translit(x))),
+        siteAddress: "Anaj Mandi Road, Gharaunda, Karnal",
       },
       {
         id: `${workerId}_verma`, workerId, name: "Verma", nameHi: "वर्मा", aliases: ["verma", "varma", "vermaji", "varmaji"].map(normWord),
-        phone: "9000000099", site: "Thatipur", siteHi: "थाटीपुर", siteAliases: ["thatipur", "thatipura", "tatipur", "thathipur"].map(normWord),
-        siteAddress: "Darpan Colony, Thatipur, Gwalior",
+        phone: "9000000099", site: "Indri", siteHi: "इंद्री", siteAliases: ["indri", "indari", "indree"].map(normWord),
+        siteAddress: "Kunjpura Road, Indri, Karnal",
       },
     );
   };
@@ -121,14 +142,17 @@ export function load() {
   fs.mkdirSync(AUDIO_DIR, { recursive: true });
   try {
     data = JSON.parse(fs.readFileSync(FILE, "utf8"));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     data = seed();
     save();
   }
 }
 
 export function save() {
-  fs.writeFileSync(FILE, JSON.stringify(data, null, 1));
+  const next = `${FILE}.tmp`;
+  fs.writeFileSync(next, JSON.stringify(data, null, 1));
+  fs.renameSync(next, FILE);
 }
 
 export function reset() {
@@ -172,7 +196,29 @@ export function createThekedar(workerId: string, n: { name: string; nameHi?: str
 
 export function addEntries(list: Entry[]) {
   data.entries.push(...list);
-  save();
+  try { save(); }
+  catch (error) { data.entries.splice(-list.length, list.length); throw error; }
+}
+
+export function addPayment(entry: Entry) {
+  if (data.entries.some((e) => e.id === entry.id)) return;
+  if (entry.kind !== "payment" || !validAmounts(entry, true)) throw new Error("Invalid payment");
+  addEntries([entry]);
+}
+
+export function reviseEntry(workerId: string, id: string, version: number, after: EntryAmounts, transcript: string | null) {
+  const entry = data.entries.find((e) => e.id === id && e.workerId === workerId && e.status === "pakka");
+  if (!entry) return "missing";
+  if ((entry.revisions?.length ?? 0) !== version) return "conflict";
+  if (!validAmounts(after, entry.kind === "payment")) return "invalid";
+  const before = { wage: entry.wage, paid: entry.paid, paidType: entry.paidType };
+  if (before.wage === after.wage && before.paid === after.paid && before.paidType === after.paidType) return "unchanged";
+  const updated = { ...entry, ...after, revisions: [...(entry.revisions ?? []), { at: new Date().toISOString(), before, after, transcript }] };
+  const index = data.entries.indexOf(entry);
+  data.entries[index] = updated;
+  try { save(); }
+  catch (error) { data.entries[index] = entry; throw error; }
+  return "saved";
 }
 
 export function updateThekedar(id: string, patch: Partial<Thekedar>) {
@@ -205,7 +251,7 @@ export function totals(workerId: string): ThekedarTotals[] {
     const es = data.entries.filter((e) => e.thekedarId === t.id && e.status === "pakka");
     const banta = es.reduce((s, e) => s + e.wage, 0);
     const mila = es.reduce((s, e) => s + e.paid, 0);
-    return { thekedar: t, din: es.length, banta, mila, baaki: banta - mila };
+    return { thekedar: t, din: es.filter((e) => e.kind !== "payment").length, banta, mila, baaki: banta - mila };
   });
 }
 

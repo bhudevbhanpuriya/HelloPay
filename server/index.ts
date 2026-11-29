@@ -4,12 +4,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AppConfig, VoiceResponse } from "../shared/types.ts";
+import type { AppConfig, EntryAmounts, VoiceResponse } from "../shared/types.ts";
 import * as db from "./db.ts";
 import * as dialog from "./dialog.ts";
 import * as sarvam from "./sarvam.ts";
 import * as tts from "./tts.ts";
 import { attachListen, streamingOn } from "./listen.ts";
+import { createPhoneHandler, isPhonePath, publicCallbackNumber } from "./phone.ts";
 
 // Load .env if there is one (for `npm run dev`). The app runs fine without it.
 // Values are read lazily, so loading after the imports is fine.
@@ -40,16 +41,21 @@ function send(res: http.ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson<T>(req: http.IncomingMessage, limit = 15 * 1024 * 1024): Promise<T> {
+async function readBody(req: http.IncomingMessage, limit: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > limit) throw new Error("Request too large");
+    if (size > limit) throw Object.assign(new Error("Request too large"), { status: 413 });
     chunks.push(c as Buffer);
   }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJson<T>(req: http.IncomingMessage, limit = 15 * 1024 * 1024): Promise<T> {
+  const body = await readBody(req, limit);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as T;
+    return JSON.parse(body || "{}") as T;
   } catch {
     throw Object.assign(new Error("Bad JSON"), { status: 400 });
   }
@@ -175,12 +181,25 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, urlPat
   fs.createReadStream(file).pipe(res);
 }
 
+const phone = createPhoneHandler();
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   const p = url.pathname;
   try {
+    if (req.method === "POST" && isPhonePath(p)) {
+      if (!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) {
+        return send(res, 415, { error: "Expected URL-encoded form data" });
+      }
+      const form = new URLSearchParams(await readBody(req, 32_768));
+      const signature = req.headers["x-twilio-signature"];
+      const result = await phone(req.url!, form, typeof signature === "string" ? signature : "");
+      if (result.afterResponse) res.once("finish", result.afterResponse);
+      res.writeHead(result.status, { "Content-Type": result.status === 200 ? "text/xml; charset=utf-8" : "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(result.body);
+    }
     if (p === "/api/health") return send(res, 200, { ok: true });
-    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam(), streaming: streamingOn(), build: BUILD } satisfies AppConfig);
+    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam(), streaming: streamingOn(), build: BUILD, callbackNumber: publicCallbackNumber() } satisfies AppConfig);
     if (p === "/api/workers" && req.method === "GET") return send(res, 200, db.workers());
 
     let m = p.match(/^\/api\/khata\/([\w-]+)$/);
@@ -222,6 +241,20 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/voice" && req.method === "POST") {
       const body = await readJson<VoiceBody>(req);
       return send(res, 200, await handleVoice(body));
+    }
+
+    m = p.match(/^\/api\/entries\/([\w-]+)$/);
+    if (m && req.method === "PATCH") {
+      const body = await readJson<(EntryAmounts & { workerId: string; version: number }) | null>(req, 8192);
+      if (!body || typeof body.workerId !== "string" || !Number.isInteger(body.version) || body.version < 0) {
+        return send(res, 400, { error: "Entry ki details dobara dekhiye." });
+      }
+      const { workerId, version, wage, paid, paidType } = body;
+      const result = db.reviseEntry(workerId, m[1], version, { wage, paid, paidType }, null);
+      if (result === "missing") return send(res, 404, { error: "Pakki entry nahi mili." });
+      if (result === "conflict") return send(res, 409, { error: "Entry badal chuki hai. Khata dobara kholiye." });
+      if (result === "invalid") return send(res, 400, { error: "Dihadi aur mile paise dobara dekhiye." });
+      return send(res, 200, db.khata(workerId));
     }
 
     m = p.match(/^\/api\/thekedars\/([\w-]+)$/);

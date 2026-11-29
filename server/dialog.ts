@@ -3,15 +3,15 @@
 // and a Roman line with digits for the screen.
 
 import type { Entry, Reply, Thekedar } from "../shared/types.ts";
+import { WAGE_MIN, WAGE_MAX } from "../shared/ledger.ts";
 import * as db from "./db.ts";
 import type { CallState, Draft, NewThekedar } from "./db.ts";
 import { HINDI_1_99, amountHi, normWord, phoneHi, phoneShow, romanize, rupees } from "./hindi.ts";
 import { parse, type Parsed } from "./parse.ts";
+import { ledgerTurn } from "./ledger-dialog.ts";
 
 export const LABOURLINE = "1800 833 9020";
 const LABOURLINE_HI = "एक आठ शून्य शून्य, आठ तीन तीन, नौ शून्य दो शून्य";
-const WAGE_MIN = 150;
-const WAGE_MAX = 2000;
 
 export interface TurnResult {
   reply: Reply;
@@ -293,6 +293,20 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
   }
   c.unclear = 0;
 
+  if (p.intent === "thanks" && (c.payment || c.revision)) {
+    db.setCall(db.freshCall(workerId, session));
+    return { reply: THANKS, keypad: false, openShikayat: null, state: "idle", suggestions: [], hangup: true };
+  }
+
+  const ledgerReply = ledgerTurn(c, p, text, audioUrl);
+  if (ledgerReply) {
+    db.setCall(c);
+    return { reply: ledgerReply, keypad: c.state === "payment_confirm" || c.state === "revision_confirm", openShikayat: null, state: c.state, suggestions: suggestionsFor(c), hangup: false };
+  }
+  if (p.invalidDate && p.intent === "log") {
+    return { reply: r("यह तारीख सही नहीं है। फिर से बोलिए।", "Yeh tareekh sahi nahi hai. Phir se boliye."), keypad: false, openShikayat: null, state: c.state, suggestions: suggestionsFor(c), hangup: false };
+  }
+
   // Leaving a half-done entry to do something else: keep it as kachcha
   const abandon = () => { if (c.draft && c.draft.wage !== null && (c.draft.thekedarId || c.draft.newThekedar)) commit(c, "kachcha"); c.draft = null; };
 
@@ -407,7 +421,7 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
         reply = r(`${t.nameHi} जी खाते में जुड़ गए। अब उनके यहाँ का काम बोलिए।`, `${t.name} ji khate mein jud gaye. Ab unke yahan ka kaam boliye.`);
         break;
       }
-      // "nahi, naam Yadav hai" / "site Lashkar" / a new number: change it and read back again
+      // "nahi, naam Yadav hai" / "site Assandh" / a new number: change it and read back again
       const name = p.newThekedar ?? (p.no ? null : await hindi(shortName(text, p)));
       const before = JSON.stringify(n);
       if (name && !p.site && !p.phone) { n.name = name.name; n.nameHi = name.nameHi; }
@@ -609,6 +623,17 @@ export function suggestionsFor(c: CallState): string[] {
   const owing = db.totals(c.workerId).filter((x) => x.baaki > 0).sort((x, y) => y.baaki - x.baaki);
   const d = c.draft;
   switch (c.state) {
+    case "payment_field":
+      if (!c.payment?.date) return ["Aaj", "Kal", "Nahi"];
+      if (!c.payment.thekedarId) return [...ths.slice(0, 4).map((t) => `${t.name} ji`), "Nahi"];
+      return ["300 mile", "1,000 UPI se mile", "Nahi"];
+    case "revision_find":
+      if (c.revision?.candidates) return c.revision.candidates.map((_, i) => String(i + 1));
+      if (!c.revision?.date) return ["Aaj", "Kal", "Parson", "Nahi"];
+      return ["Dihadi 700", "Mile 400", "Nahi"];
+    case "payment_confirm":
+    case "revision_confirm":
+      return ["Haan", "Nahi"];
     case "confirm": {
       const fix = d?.paid ? `${d.paid} nahi, ${d.paid + 100}` : d?.wage ? `Dihadi ${d.wage + 50}` : null;
       return ["Haan", "Nahi", ...(fix ? [fix] : [])];
@@ -625,13 +650,13 @@ export function suggestionsFor(c: CallState): string[] {
     case "complaint_phone":
       return ["98765 43210", "Nahi pata"];
     case "complaint_address":
-      return ["Shiv Mandir ke paas, Morar"];
+      return ["Anaj mandi ke paas, Gharaunda"];
     case "add_name":
       return ["Gupta ji", "Yadav ji"];
     case "add_site":
-      return ["Lashkar", "Nahi pata"];
+      return ["Assandh", "Nahi pata"];
     case "add_phone":
-      return ["98270 12345", "Nahi pata"];
+      return ["98120 12345", "Nahi pata"];
     case "add_confirm":
       return ["Haan", "Nahi"];
     default:
@@ -641,7 +666,10 @@ export function suggestionsFor(c: CallState): string[] {
         const latest = [...ths].reverse().find((t) => t.site && t.id.startsWith("t_")) ?? first;
         return [
           `Aaj ${latest.name} ki ${latest.site} site, 600 dihadi, 300 mile`,
+          "Jama likho",
+          "Is hafte ka hisaab batao",
           "Mera kitna baaki hai?",
+          "Kal ki dihadi badliye",
           `${(owing[0]?.thekedar ?? first).name} paise nahi de raha`,
           "Naya thekedar jodna hai",
           "Bas, dhanyavaad",

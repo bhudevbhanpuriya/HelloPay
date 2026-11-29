@@ -1,11 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import type { Entry, Khata, ThekedarTotals } from "../../shared/types.ts";
+import type { Entry, EntryAmounts, Khata, PaidType, ThekedarTotals } from "../../shared/types.ts";
+import { indianPhone, PAID_TYPES, PAYMENT_MAX, validAmounts, WAGE_MAX, WAGE_MIN, weekPeriod, weeklyTotals } from "../../shared/ledger.ts";
 import { api } from "../api.ts";
 import { Icon } from "./Icon.tsx";
 
 const rs = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 const dayMon = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const weekday = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short" });
+
+const entryFilters = [
+  { value: "all", label: "Sab" },
+  { value: "work", label: "Kaam" },
+  { value: "payment", label: "Jama" },
+  { value: "pending", label: "Kachcha" },
+] as const;
+type EntryFilter = typeof entryFilters[number]["value"];
+const shortNumber = /^\d{1,2}$/;
+
+function matchesFilter(entry: Entry, filter: EntryFilter) {
+  if (filter === "all") return true;
+  if (filter === "pending") return entry.status === "kachcha";
+  return entry.status === "pakka" && (entry.kind ?? "work") === filter;
+}
 
 let audioEl: HTMLAudioElement | null = null;
 function playRecording(url: string) {
@@ -14,23 +30,69 @@ function playRecording(url: string) {
   void audioEl.play().catch(() => {});
 }
 
-function Row({ e, fresh }: { e: Entry; fresh: boolean }) {
+function Row({ e, fresh, onEdit }: { e: Entry; fresh: boolean; onEdit?: () => void }) {
+  const payment = e.kind === "payment";
   return (
     <tr className={`${e.status} ${fresh ? "fresh" : ""}`}>
-      <td className="c-date"><b>{dayMon(e.date)}</b><small>{weekday(e.date)}</small></td>
+      <td className="c-date">
+        <b>{dayMon(e.date)}</b><small>{weekday(e.date)}</small>
+        {e.site && <small className="mobile-site">{e.site}</small>}
+      </td>
       <td className="c-site">{e.site || "-"}</td>
-      <td className="num">{rs(e.wage)}</td>
-      <td className="num">{rs(e.paid)}{e.paid > 0 && e.paidType !== "cash" && <small>{e.paidType}</small>}</td>
+      <td className="num">{payment ? "—" : rs(e.wage)}</td>
+      <td className="num">{rs(e.paid)}{payment ? <small>Jama · {e.paidType}</small> : e.paid > 0 && e.paidType !== "cash" && <small>{e.paidType}</small>}</td>
       <td className="c-stamp"><span className={`stamp ${e.status}`}>{e.status}</span></td>
       <td className="c-play">
-        {e.audioUrl && <button className="play" title="Uski awaaz suniye" onClick={() => playRecording(e.audioUrl!)}><Icon name="play" size={11} /></button>}
+        <div className="entry-actions">
+          {e.audioUrl && <button className="play" title="Uski awaaz suniye" aria-label="Uski awaaz suniye" onClick={() => playRecording(e.audioUrl!)}><Icon name="play" size={12} /></button>}
+          {onEdit && <button className="play" title="Entry badliye" aria-label={`${dayMon(e.date)} ki entry badliye`} onClick={onEdit}><Icon name="edit" size={15} /></button>}
+        </div>
       </td>
     </tr>
   );
 }
 
-function smsText(k: Khata, t: ThekedarTotals) {
-  return `HelloPay: ${k.worker.name} ne aapke yahan ${t.din} din kaam kiya${t.thekedar.site ? ` (${t.thekedar.site} site)` : ""}. Banta ${rs(t.banta)}, mila ${rs(t.mila)}, baaki ${rs(t.baaki)}. Galat ho to ${k.worker.name} ko ${k.worker.phone} pe call karein.`;
+function ShareWeek({ k, t, onEdit }: { k: Khata; t: ThekedarTotals; onEdit: () => void }) {
+  const [previous, setPrevious] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const preview = useRef<HTMLParagraphElement>(null);
+  const period = weekPeriod(previous);
+  const totals = weeklyTotals(k.entries, period, t.thekedar.id);
+  const to = indianPhone(t.thekedar.phone);
+  const dates = `${dayMon(period.start)} – ${dayMon(period.end)}`;
+  const message = `HelloPay · ${k.worker.name} ka hisaab (${dates})\n${t.thekedar.name} ji${t.thekedar.site ? `, ${t.thekedar.site} site` : ""}: ${totals.days} din kaam, ${rs(totals.earned)} banta, ${rs(totals.paid)} mila. Aaj tak ${rs(Math.abs(t.baaki))} ${t.baaki < 0 ? "advance" : "baaki"}.`;
+  const encoded = encodeURIComponent(message);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopyStatus("Hisaab copy ho gaya.");
+    } catch {
+      if (preview.current) window.getSelection()?.selectAllChildren(preview.current);
+      setCopyStatus("Hisaab select ho gaya. Ab copy karein.");
+    }
+  }
+
+  return (
+    <div className="sms">
+      <label className="week-picker">Hafte ka hisaab
+        <select value={previous ? "previous" : "current"} onChange={(e) => { setPrevious(e.target.value === "previous"); setCopyStatus(""); }}>
+          <option value="current">Is hafte</option>
+          <option value="previous">Pichhle hafte</option>
+        </select>
+      </label>
+      <p ref={preview} className="sms-text">{message}</p>
+      {!to && <p className="sms-note">Bhejne ke liye <button className="linkbtn small" onClick={onEdit}>thekedar ka phone jodiye</button>.</p>}
+      <div className="page-actions">
+        {to && <>
+          <a className="act" href={`https://wa.me/${to.slice(1)}?text=${encoded}`} target="_blank" rel="noreferrer"><Icon name="chat" size={15} /> WhatsApp</a>
+          <a className="act" href={`sms:${to}?body=${encoded}`}><Icon name="message" size={15} /> SMS</a>
+        </>}
+        <button className="act" type="button" onClick={() => void copy()}>Copy</button>
+      </div>
+      <p className="sms-note" role="status">{copyStatus}</p>
+    </div>
+  );
 }
 
 function EditThekedar({ t, onDone, onCancel }: { t: ThekedarTotals["thekedar"]; onDone: (k: Khata) => void; onCancel: () => void }) {
@@ -50,23 +112,87 @@ function EditThekedar({ t, onDone, onCancel }: { t: ThekedarTotals["thekedar"]; 
   return (
     <form className="addform editform" onSubmit={save}>
       <label><span>Naam</span><input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={40} /></label>
-      <label><span>Site</span><input value={site} onChange={(e) => setSite(e.target.value)} placeholder="jaise Lashkar" maxLength={40} autoFocus /></label>
-      <label><span>Phone</span><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98270 12345" inputMode="numeric" maxLength={14} /></label>
+      <label><span>Site</span><input value={site} onChange={(e) => setSite(e.target.value)} placeholder="jaise Assandh" maxLength={40} autoFocus /></label>
+      <label><span>Phone</span><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98120 12345" inputMode="numeric" maxLength={14} /></label>
       {err && <p className="addform-err">{err}</p>}
       <div className="addform-btns">
         <button type="submit" className="act dark" disabled={busy || name.trim().length < 2}>{busy ? "Badal rahe hain..." : "Badal dijiye"}</button>
         <button type="button" className="linkbtn" onClick={onCancel}>Rehne dijiye</button>
       </div>
-      <p className="addform-tip">Call mein bhi bol sakte hain: "{t.name} ji ki site Lashkar hai".</p>
+      <p className="addform-tip">Call mein bhi bol sakte hain: "{t.name} ji ki site Assandh hai".</p>
     </form>
   );
 }
 
-function Page({ k, t, flash, fresh, onShikayat, onKhata }: { k: Khata; t: ThekedarTotals; flash: boolean; fresh: Set<string>; onShikayat: () => void; onKhata: (k: Khata) => void }) {
+function amountText(amounts: EntryAmounts, payment: boolean) {
+  return `${payment ? "" : `${rs(amounts.wage)} dihadi, `}${rs(amounts.paid)} mila (${amounts.paidType})`;
+}
+
+function EditEntry({ entry, onSave, onCancel }: { entry: Entry; onSave: (k: Khata) => void; onCancel: () => void }) {
+  const payment = entry.kind === "payment";
+  const [wage, setWage] = useState(String(entry.wage));
+  const [paid, setPaid] = useState(String(entry.paid));
+  const [paidType, setPaidType] = useState<PaidType>(entry.paidType);
+  const [review, setReview] = useState<EntryAmounts | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const version = useRef(entry.revisions?.length ?? 0).current;
+  const revisions = entry.revisions ?? [];
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    if (!review) {
+      const amounts = { wage: payment ? 0 : Number(wage), paid: Number(paid), paidType };
+      if (!validAmounts(amounts, payment)) { setError("Dihadi aur mile paise dobara dekhiye."); return; }
+      setReview(amounts);
+      return;
+    }
+    setBusy(true);
+    try { onSave(await api.reviseEntry(entry.workerId, entry.id, version, review)); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <form className="addform editform entry-edit" onSubmit={submit}>
+      <p className="addform-title">{dayMon(entry.date)} ki {payment ? "jama" : "entry"} badliye</p>
+      {review ? (
+        <p className="entry-review"><strong>Purana:</strong> {amountText(entry, payment)}<br /><strong>Naya:</strong> {amountText(review, payment)}</p>
+      ) : (
+        <>
+          {!payment && <label>Dihadi<input type="number" inputMode="numeric" min={WAGE_MIN} max={WAGE_MAX} required autoFocus value={wage} onChange={(e) => setWage(e.target.value)} /></label>}
+          <label>Mile<input type="number" inputMode="numeric" min={payment ? 1 : 0} max={PAYMENT_MAX} required autoFocus={payment} value={paid} onChange={(e) => setPaid(e.target.value)} /></label>
+          <label>Kaise mile<select value={paidType} onChange={(e) => setPaidType(e.target.value as PaidType)}>{PAID_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+        </>
+      )}
+      {error && <p className="addform-err" role="alert">{error}</p>}
+      <div className="addform-btns">
+        <button type="submit" className="act dark" disabled={busy}>{busy ? "Darj ho raha hai…" : review ? "Pakka karein" : "Badlav dekhiye"}</button>
+        {review && <button type="button" className="linkbtn" disabled={busy} onClick={() => { setReview(null); setError(""); }}>Wapas</button>}
+        <button type="button" className="linkbtn" disabled={busy} onClick={onCancel}>Rehne dijiye</button>
+      </div>
+      {revisions.length > 0 && (
+        <details className="entry-history">
+          <summary>Purane badlav ({revisions.length})</summary>
+          <ol>{[...revisions].reverse().map((revision, i) => (
+            <li key={revisions.length - i}>
+              <time dateTime={revision.at}>{new Date(revision.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" })}</time>
+              <div>{amountText(revision.before, payment)} → {amountText(revision.after, payment)}</div>
+            </li>
+          ))}</ol>
+        </details>
+      )}
+    </form>
+  );
+}
+
+function Page({ k, t, entries, filtered, flash, fresh, onShikayat, onKhata }: { k: Khata; t: ThekedarTotals; entries: Entry[]; filtered: boolean; flash: boolean; fresh: Set<string>; onShikayat: () => void; onKhata: (k: Khata) => void }) {
   const [sms, setSms] = useState(false);
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState(false);
-  const entries = k.entries.filter((e) => e.thekedarId === t.thekedar.id);
+  const [entryId, setEntryId] = useState<string | null>(null);
+  const editingEntry = entries.find((e) => e.id === entryId);
   const shown = all ? entries : entries.slice(-6);
   const state = t.baaki > 0 ? "owed" : t.baaki < 0 ? "advance" : "clear";
   return (
@@ -81,48 +207,45 @@ function Page({ k, t, flash, fresh, onShikayat, onKhata }: { k: Khata; t: Theked
           </p>
         </div>
         <div className={`page-baaki ${state}`}>
-          <span>{state === "owed" ? "baaki" : state === "advance" ? "advance liya" : "hisaab barabar"}</span>
+          <span>{state === "owed" ? "kul baaki" : state === "advance" ? "advance liya" : "hisaab barabar"}</span>
           <b>{rs(Math.abs(t.baaki))}</b>
         </div>
       </header>
       {editing && <EditThekedar t={t.thekedar} onCancel={() => setEditing(false)} onDone={(nk) => { setEditing(false); onKhata(nk); }} />}
+      {editingEntry && <EditEntry key={editingEntry.id} entry={editingEntry} onCancel={() => setEntryId(null)} onSave={(nk) => { setEntryId(null); onKhata(nk); }} />}
 
       {entries.length > 0 ? (
         <div className="ledger-wrap">
           <table className="ledger">
             <thead>
-              <tr><th>Tareekh</th><th className="c-site">Site</th><th className="num">Dihadi</th><th className="num">Mila</th><th /><th /></tr>
+              <tr><th>Tareekh</th><th className="c-site">Site</th><th className="num">Dihadi</th><th className="num">Mila</th><th className="c-stamp">Haal</th><th className="c-play" aria-label="Entry actions" /></tr>
             </thead>
             <tbody>
-              {shown.map((e) => <Row key={e.id} e={e} fresh={fresh.has(e.id)} />)}
+              {shown.map((e) => <Row key={e.id} e={e} fresh={fresh.has(e.id)} onEdit={e.status === "pakka" ? () => { setEditing(false); setEntryId(e.id); } : undefined} />)}
             </tbody>
-            <tfoot>
+            {!filtered && <tfoot>
               <tr>
-                <td colSpan={2}>Jod, {t.din} din pakka</td>
-                <td className="num"><span className="dbl">{rs(t.banta)}</span></td>
-                <td className="num"><span className="dbl">{rs(t.mila)}</span></td>
+                <td className="c-date">Jod <small>{t.din} din pakka</small></td>
+                <td className="c-site" />
+                <td className="num">{rs(t.banta)}</td>
+                <td className="num">{rs(t.mila)}</td>
                 <td colSpan={2} />
               </tr>
-            </tfoot>
+            </tfoot>}
           </table>
         </div>
       ) : (
         <p className="page-empty">Abhi koi din nahi likha. Call karke boliye: "Aaj {t.thekedar.name} ki site pe kaam kiya, 600 dihadi, 300 mile".</p>
       )}
       {entries.length > 6 && (
-        <button className="linkbtn" onClick={() => setAll((a) => !a)}>{all ? "Sirf haal ke din" : `Pichhle ${entries.length - 6} din bhi dikhaiye`}</button>
+        <button className="linkbtn" onClick={() => setAll((a) => !a)}>{all ? "Sirf haal ki entries" : `Aur ${entries.length - 6} entries dikhaiye`}</button>
       )}
 
       <footer className="page-actions">
         {t.baaki > 0 && <button className="act red" onClick={onShikayat}><Icon name="file" size={15} /> Shikayat parcha banaiye</button>}
-        <button className="act" onClick={() => setSms((s) => !s)} aria-expanded={sms}><Icon name="message" size={15} /> Thekedar ko hafte ka SMS</button>
+        <button className="act" onClick={() => setSms((s) => !s)} aria-expanded={sms}><Icon name="message" size={15} /> Hafte ka hisaab bhejein</button>
       </footer>
-      {sms && (
-        <div className="sms">
-          <p className="sms-note">Yeh SMS tabhi jaata hai jab {k.worker.name} chahe. Prototype mein bheja nahi jaata.</p>
-          <p className="sms-text">{smsText(k, t)}</p>
-        </div>
-      )}
+      {sms && <ShareWeek k={k} t={t} onEdit={() => { setEntryId(null); setEditing(true); }} />}
     </article>
   );
 }
@@ -159,11 +282,11 @@ function AddThekedar({ workerId, onDone, onCancel }: { workerId: string; onDone:
       </label>
       <label>
         <span>Site</span>
-        <input value={site} onChange={(e) => setSite(e.target.value)} placeholder="jaise Lashkar" maxLength={40} />
+        <input value={site} onChange={(e) => setSite(e.target.value)} placeholder="jaise Assandh" maxLength={40} />
       </label>
       <label>
         <span>Phone <small>(agar pata ho)</small></span>
-        <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98270 12345" inputMode="numeric" maxLength={14} />
+        <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98120 12345" inputMode="numeric" maxLength={14} />
       </label>
       {err && <p className="addform-err">{err}</p>}
       <div className="addform-btns">
@@ -177,14 +300,36 @@ function AddThekedar({ workerId, onDone, onCancel }: { workerId: string; onDone:
 
 export default function KhataPanel({ khata, onShikayat, onKhata }: { khata: Khata; onShikayat: (thekedarId: string) => void; onKhata: (k: Khata) => void }) {
   const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<EntryFilter>("all");
   const owed = khata.totals.reduce((s, t) => s + Math.max(0, t.baaki), 0);
   const earned = khata.totals.reduce((s, t) => s + t.banta, 0);
   const paid = khata.totals.reduce((s, t) => s + t.mila, 0);
   const days = khata.totals.reduce((s, t) => s + t.din, 0);
   const owingCount = khata.totals.filter((t) => t.baaki > 0).length;
-  const pages = khata.totals.filter((t) => t.din > 0 || khata.entries.some((e) => e.thekedarId === t.thekedar.id) || t.thekedar.id.startsWith("t_"));
-  const idle = khata.totals.filter((t) => !pages.includes(t));
-  const loose = khata.entries.filter((e) => !e.thekedarId);
+  const terms = search.normalize("NFC").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const filtered = terms.length > 0 || filter !== "all";
+  const matchesSearch = (parts: string[], date?: string) => {
+    const text = parts.join(" ").normalize("NFC").toLocaleLowerCase();
+    return terms.every((term) => {
+      if (term === date) return true;
+      if (!shortNumber.test(term)) return text.includes(term);
+      return text.split(/[^\p{L}\p{N}]+/u).some((word) => shortNumber.test(word) && Number(word) === Number(term));
+    });
+  };
+  const entrySearch = (entry: Entry) => [entry.site, dayMon(entry.date), entry.date.slice(0, 4)];
+  const active = new Set(khata.entries.map((entry) => entry.thekedarId));
+  const idle = khata.totals.filter(({ thekedar }) => !active.has(thekedar.id) && !thekedar.id.startsWith("t_"));
+  const pages = khata.totals.flatMap((totals) => {
+    const { thekedar } = totals;
+    const contractor = [thekedar.name, thekedar.nameHi];
+    const entries = khata.entries.filter((entry) => entry.thekedarId === thekedar.id && matchesFilter(entry, filter)
+      && matchesSearch([...contractor, ...entrySearch(entry), entry.site === thekedar.site ? thekedar.siteHi : ""], entry.date));
+    const showEmptyContractor = filter === "all" && !active.has(thekedar.id)
+      && (terms.length ? matchesSearch([...contractor, thekedar.site, thekedar.siteHi]) : thekedar.id.startsWith("t_"));
+    return entries.length || showEmptyContractor ? [{ totals, entries }] : [];
+  });
+  const loose = khata.entries.filter((entry) => !entry.thekedarId && matchesFilter(entry, filter) && matchesSearch(entrySearch(entry), entry.date));
   const kachcha = khata.entries.filter((e) => e.status === "kachcha").length;
 
   // Show what just changed: the page flashes, new rows get a highlighter mark
@@ -210,8 +355,6 @@ export default function KhataPanel({ khata, onShikayat, onKhata }: { khata: Khat
       return () => clearTimeout(tm);
     }
   }, [khata]);
-  useEffect(() => { prevSig.current = new Map(); seen.current = null; setAdding(false); }, [khata.worker.id]);
-
   return (
     <section className="khata" aria-label="Khata">
       <header className="khata-top">
@@ -223,34 +366,54 @@ export default function KhataPanel({ khata, onShikayat, onKhata }: { khata: Khat
       </header>
 
       <div className="statement">
-        <div className="statement-sum">
+        <div className="statement-item statement-sum">
           <span>Kul baaki</span>
           <b>{rs(owed)}</b>
+          <small>{owingCount > 0 ? `${owingCount} thekedar pe` : "Kisi pe kuch baaki nahi"}</small>
         </div>
-        <p className="statement-line">
-          {owingCount > 0 ? `${owingCount} thekedar pe` : "Kisi pe kuch baaki nahi"} · {days} din ka kaam · {rs(earned)} banta · {rs(paid)} mila
-          {kachcha > 0 && <> · <span className="warn-ink">{kachcha} kachcha entry</span></>}
-        </p>
+        <div className="statement-item"><span>Banta</span><b>{rs(earned)}</b></div>
+        <div className="statement-item"><span>Mila</span><b>{rs(paid)}</b></div>
+        <div className="statement-item"><span>Din ka kaam</span><b>{days}</b></div>
       </div>
 
       <div className="khata-bar">
+        <label className="khata-search">
+          <Icon name="search" size={17} />
+          <input type="search" value={search} aria-label="Naam, site ya tareekh khojiye" placeholder="Naam, site, din" onChange={(e) => setSearch(e.target.value)} />
+        </label>
         {!adding && <button className="act" onClick={() => setAdding(true)}><b>+</b> Naya thekedar</button>}
-        {idle.length > 0 && !adding && (
-          <span className="idle-list">Aur thekedar: {idle.map((t) => `${t.thekedar.name} ji${t.thekedar.site ? ` (${t.thekedar.site})` : ""}`).join(", ")}</span>
-        )}
+        <div className="entry-filters" role="group" aria-label="Entry kis tarah ki hai">
+          {entryFilters.map(({ value, label }) => (
+            <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+              {label}{value === "pending" && kachcha > 0 ? ` (${kachcha})` : ""}
+            </button>
+          ))}
+        </div>
       </div>
+      {!filtered && idle.length > 0 && !adding && (
+        <div className="idle-list">
+          <span>Aur thekedar</span>
+          {idle.map(({ thekedar }) => <button key={thekedar.id} className="linkbtn" onClick={() => setSearch(thekedar.name)}>{thekedar.name} ji{thekedar.site ? ` (${thekedar.site})` : ""}</button>)}
+        </div>
+      )}
       {adding && (
         <AddThekedar
           workerId={khata.worker.id}
           onCancel={() => setAdding(false)}
-          onDone={(k) => { setAdding(false); onKhata(k); }}
+          onDone={(k) => { setAdding(false); setSearch(""); setFilter("all"); onKhata(k); }}
         />
       )}
 
-      {pages.map((t) => (
-        <Page key={t.thekedar.id} k={khata} t={t} flash={flashing.has(t.thekedar.id)} fresh={fresh} onShikayat={() => onShikayat(t.thekedar.id)} onKhata={onKhata} />
+      {pages.map(({ totals: t, entries }) => (
+        <Page key={t.thekedar.id} k={khata} t={t} entries={entries} filtered={filtered} flash={flashing.has(t.thekedar.id)} fresh={fresh} onShikayat={() => onShikayat(t.thekedar.id)} onKhata={onKhata} />
       ))}
-      {pages.length === 0 && !adding && <p className="page-empty">Abhi koi entry nahi. Call karke aaj ka kaam boliye.</p>}
+      {pages.length === 0 && loose.length === 0 && !adding && (
+        <div className="page ledger-empty" role="status">
+          {filtered ? (
+            <><p>Koi entry nahi mili.</p><button className="linkbtn" onClick={() => { setSearch(""); setFilter("all"); }}>Sab entries dikhaiye</button></>
+          ) : <p>Abhi koi entry nahi. Call karke aaj ka kaam boliye.</p>}
+        </div>
+      )}
 
       {loose.length > 0 && (
         <article className="page loose">

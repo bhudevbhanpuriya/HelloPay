@@ -2,10 +2,11 @@
 // and Roman (typed) input alike, because everything is matched after translit + normWord.
 
 import type { PaidType, Thekedar } from "../shared/types.ts";
+import { PAYMENT_MAX } from "../shared/ledger.ts";
 import { findNumbers, findPhone, normWord, romanize, translit, type NumberHit } from "./hindi.ts";
 import { isoDay } from "./db.ts";
 
-export type Intent = "log" | "balance" | "complaint" | "add_thekedar" | "update_thekedar" | "thanks" | "yes" | "no" | "unknown" | "empty";
+export type Intent = "log" | "payment" | "revision" | "week" | "balance" | "complaint" | "add_thekedar" | "update_thekedar" | "thanks" | "yes" | "no" | "unknown" | "empty";
 
 export interface Parsed {
   intent: Intent;
@@ -16,6 +17,7 @@ export interface Parsed {
   siteHi: string | null; // the site as spoken, when it came in Devanagari
   siteNew: boolean; // a site name we didn't know before
   dates: string[] | null; // null = not mentioned
+  invalidDate: boolean;
   wage: number | null;
   paid: number | null;
   paidType: PaidType | null;
@@ -53,10 +55,10 @@ const NO = set("nahi", "nahin", "nhi", "na", "galat", "no", "2", "wrong", "mat",
 const NEW_WORDS = set("naya", "naye", "nae", "nai", "nayi", "nai", "nya", "new");
 const THANKS = set("dhanyavad", "dhanyavaad", "dhanyawad", "shukriya", "sukriya", "thanks", "thank", "thankyou", "bye", "alvida");
 const WAGE_KW = set("dihadi", "dihari", "diharhi", "dehadi", "majduri", "majdoori", "majuri", "rate", "roj", "roz", "rojana", "wage", "hajri", "hajiri", "kamai");
-const PAID_KW = set("mile", "mila", "mili", "diye", "diya", "di", "payment", "paid", "advance", "kharchi", "kharcha", "upi", "nakad", "cash", "udhar", "liye", "liya", "aaye", "aye");
+const PAID_KW = set("mile", "mila", "mili", "diye", "die", "diya", "di", "payment", "paid", "advance", "kharchi", "kharcha", "upi", "nakad", "cash", "udhar", "liye", "liya", "aaye", "aye");
 const NOT_MONEY_AFTER = set("din", "tarikh", "baje", "ghante", "ghanta", "log", "aadmi", "admi", "saal", "number", "mahine", "hafte", "bje");
 const STOP = set(
-  "aaj", "kal", "parson", "ki", "ke", "ka", "ko", "se", "pe", "par", "mein", "me", "wali", "vali", "wale", "vale", "site", "sait",
+  "aaj", "kal", "parson", "ki", "ke", "ka", "ko", "se", "pe", "par", "mein", "me", "wali", "vali", "wale", "vale", "site", "sait", "side", "said",
   "kaam", "kam", "kiya", "kara", "mera", "meri", "mere", "main", "maine", "hum", "humne", "thekedar", "thekedaar", "ji", "sahab", "seth",
   "dihadi", "paise", "paisa", "mile", "mila", "thi", "tha", "the", "hai", "hain", "roz", "aur", "yahan", "yaha", "paas", "pas", "naya",
   "nahi", "haan", "ek", "do", "teen",
@@ -69,9 +71,21 @@ const STOP = set(
   "kaun", "kaunsi", "jis", "jo", "dusri", "doosri", "purani", "vahi", "wahi", "yahi", "uska", "iska", "uske", "iske", "ghar", "unhone", "maine",
 );
 const THEKEDAR_WORD = /^th?[ei]+k[ei]?da?r$/;
-const AFTER_KE = /^(yahan|yaha|yha|vahan|vaha|wahan|waha|pas|paas|site|sait|sath|saath|liye|ghar)$/;
+const AFTER_KE = /^(yahan|yaha|yha|vahan|vaha|wahan|waha|pas|paas|site|sait|side|said|sath|saath|liye|ghar)$/;
 const COMPLAINT_WORDS = set("shikayat", "sikayat", "complaint", "komplen", "parcha", "parchi", "labourline", "leberlain", "helpline");
 const BALANCE_WORDS = set("baki", "baaki", "bakaya", "bacha", "bache", "lena", "lene", "hisab", "hisaab", "balance");
+const WEEK = set("hafta", "hafte", "haphta", "haphte", "saptah", "saptaah", "week", "weekly");
+const PREVIOUS = set("pichla", "pichhla", "pichle", "pichhle", "pichale", "gaya", "gaye", "last", "previous");
+const REVISION = set("badlo", "badliye", "badaliye", "badalna", "sudharna", "sudhariye", "sudharo", "correct", "edit", "correction");
+const WORK = set("kaam", "hajri", "hajiri", "kamai", "worked", "shift");
+const DEPOSIT = set("jama", "bhugtan", "payment", "settlement");
+
+export const previousWeek = (p: Parsed) => p.tokens.some((token) => PREVIOUS.has(token));
+export const hasWageWords = (p: Parsed) => p.tokens.some((t) => WAGE_KW.has(t));
+export const hasPaymentWords = (p: Parsed) => p.tokens.some((t) => PAID_KW.has(t) || DEPOSIT.has(t) || /^(paise|paisa)$/.test(t));
+export function ledgerAmounts(p: Parsed): number[] {
+  return findNumbers(p.tokens).filter((h) => !NOT_MONEY_AFTER.has(p.tokens[h.end] ?? "")).map((h) => h.value);
+}
 
 const WEEKDAYS: [RegExp, number][] = [
   [/^(ravi|ita?|it|etva?)a?var$/, 0], [/^soma?var$/, 1], [/^(mangala?)(var)?$/, 2], [/^budha?(var)?$/, 3],
@@ -111,22 +125,30 @@ function paidTypeOf(t: string[]): PaidType | null {
   if (t.some((x) => /^kharch/.test(x))) return "kharchi";
   if (t.some((x) => /^(adv|adav|edv|edav|aedv|aidv)an/.test(x) || x === "udhar")) return "advance";
   if (t.some((x) => /^(upi|yupiai|fonpe|phonepe|gpay|gugalpe|paytm|online|onlain)$/.test(x))) return "UPI";
+  if (t.some((x) => /^(cash|nakad|nagad)$/.test(x))) return "cash";
   return null;
 }
 
 export function parse(text: string, thekedars: Thekedar[]): Parsed {
-  const toks = tokenize(text);
+  const iso = text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
+  const isoTime = iso ? Date.parse(`${iso}T00:00:00Z`) : NaN;
+  const validIso = iso && Number.isFinite(isoTime) && new Date(isoTime).toISOString().slice(0, 10) === iso && iso <= isoDay();
+  const toks = tokenize(iso ? text.replace(iso, " ") : text);
   const t = toks.map((x) => x.t);
   const has = (s: Set<string>) => t.some((x) => s.has(x));
 
   // "जी" on its own is a polite yes, but "Sharma ji" is a name
   const justJi = t.length <= 2 && t.length > 0 && t.every((x) => x === "ji" || YES.has(x));
   const p: Parsed = {
-    intent: "unknown", tokens: t, thekedarId: null, newThekedar: null, site: null, siteHi: null, siteNew: false, dates: parseDates(t),
+    intent: "unknown", tokens: t, thekedarId: null, newThekedar: null, site: null, siteHi: null, siteNew: false,
+    dates: validIso ? [iso] : parseDates(t), invalidDate: !!iso && !validIso,
     wage: null, paid: null, paidType: paidTypeOf(t), amounts: [], replaced: null, phone: findPhone(t),
     yes: (has(YES) || justJi) && !has(NO), no: has(NO),
   };
-  if (t.length === 0) { p.intent = "empty"; return p; }
+  if (t.length === 0) {
+    p.intent = p.invalidDate ? "log" : iso ? "unknown" : "empty";
+    return p;
+  }
 
   // Thekedar and site. The last mention wins, so "Sharma nahi, Verma" picks Verma.
   for (let i = 0; i < t.length; i++) {
@@ -174,7 +196,7 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
   }
   if (!p.site) {
     // A site we don't know yet. People say it before or after the word "site":
-    // "Lashkar wali site", "Lashkar site", "site Dilli hai", "site ka naam Hazira", "unki site hai, Hazira"
+    // "Assandh wali site", "Assandh site", "site Dilli hai", "site ka naam Nilokheri", "unki site hai, Assandh"
     const okSite = (x: string | undefined) =>
       !!x && !STOP.has(x) && !NEW_WORDS.has(x) && !/^\d/.test(x) && x.length >= 3 && weekdayOf(x) === null && !THEKEDAR_WORD.test(x)
       && !WAGE_KW.has(x) && !PAID_KW.has(x) && !YES.has(x) && !NO.has(x) && !thekedars.some((th) => th.aliases.includes(x))
@@ -188,21 +210,21 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
     const SKIP = /^(hai|he|ka|ki|ke|nam|naam|ye|yah|to|toh|bhi|is|ab|abhi|vala|wala|vali|wali)$/;
     const PLACE_END = /^(me|men|mein|pe|par|hai|he|tha|thi|ke|ki|ka|se)$/;
     for (let i = 0; i < t.length && !p.site; i++) {
-      if (!/^(site|sait)$/.test(t[i])) continue;
+      if (!/^(site|sait|side|said)$/.test(t[i])) continue; // Sarvam sometimes hears "साइट" as "side"
       const before = /^(vali|wali|vale|wale|vala|wala)$/.test(t[i - 1] ?? "") ? i - 2 : i - 1;
       if (okSite(t[before])) { setSite(before, before); break; }
       let j = i + 1;
       while (j < t.length && SKIP.test(t[j])) j++;
-      if (okSite(t[j])) setSite(j, okSite(t[j + 1]) && !PLACE_END.test(t[j + 1]) ? j + 1 : j); // two-word places: "Phool Bagh"
+      if (okSite(t[j])) setSite(j, okSite(t[j + 1]) && !PLACE_END.test(t[j + 1]) ? j + 1 : j); // two-word places: "Model Town"
     }
-    // "Lashkar mein kaam kiya", "Hazira pe kaam"
+    // "Assandh mein kaam kiya", "Nilokheri pe kaam"
     for (let i = 0; i + 2 < t.length && !p.site; i++) {
       if (/^(me|men|mein|pe|par)$/.test(t[i + 1]) && t[i + 2] === "kam" && okSite(t[i])) setSite(i, i); // "में" reads as "men"
     }
   }
 
   // Money amounts
-  const nums = findNumbers(t).filter((h) => h.value >= 20 && h.value < 100000 && !NOT_MONEY_AFTER.has(t[h.end] ?? ""));
+  const nums = findNumbers(t).filter((h) => h.value >= 20 && h.value <= PAYMENT_MAX && !NOT_MONEY_AFTER.has(t[h.end] ?? ""));
   p.amounts = nums;
   const firstKw = t.findIndex((x) => WAGE_KW.has(x) || PAID_KW.has(x));
   const kwFirst = firstKw >= 0 && nums.length > 0 && firstKw < nums[0].start;
@@ -248,15 +270,25 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
   // "Sharma ji ki site Dilli hai", "Sharma ji ka number 98765 43210 hai": details, not work
   const workWords = t.some((x) => /^(kam|kiya|dihadi|dihari|mile|mila|diye|diya|majduri|rate|roj)$/.test(x));
   const updateThekedar = !!p.thekedarId && !workWords && (p.siteNew || !!p.phone);
+  const weekly = has(WEEK) && (has(BALANCE_WORDS) || /\b(summary|recap|batao|bataiye|sunao)\b/.test(say));
+  const revision = has(REVISION) && (hasWageWords(p) || hasPaymentWords(p) || !!p.dates || /\b(entry|hisa?b)\b/.test(say))
+    || (!!p.dates && hasWageWords(p) && !has(WORK) && (/\b(aj|kal|para?son?) ki\b/.test(say)
+      || (!p.site && !hasPaymentWords(p) && /\b(kal|para?son?)\b/.test(say) && t.includes("ki"))));
+  const workContext = has(WORK) || /\b(ke (yaha?n?|vaha?n?|waha?n?)|ki site|site (pe|par))\b/.test(say);
+  const payment = !workContext && !hasWageWords(p) && !p.phone && !p.no
+    && (has(DEPOSIT) || (hasPaymentWords(p) && (p.thekedarId || p.dates || /\b(aj|kal|mujhe|ne|se)\b/.test(say))));
 
   if (has(THANKS) && nums.length === 0 && !p.thekedarId) p.intent = "thanks";
   else if (addThekedar && nums.length === 0) p.intent = "add_thekedar";
   else if (complaint) p.intent = "complaint";
+  else if (weekly) p.intent = "week";
+  else if (revision) p.intent = "revision";
+  else if (payment) p.intent = "payment";
   else if (updateThekedar) p.intent = "update_thekedar";
   else if (balance) p.intent = "balance";
   else if (logLike || (p.thekedarId && p.dates)) p.intent = "log";
   else if (p.yes) p.intent = "yes";
   else if (p.no) p.intent = "no";
-  else if (p.thekedarId || p.site) p.intent = "log"; // "Thatipur mein" alone still starts an entry
+  else if (p.thekedarId || p.site) p.intent = "log"; // "Indri mein" alone still starts an entry
   return p;
 }
