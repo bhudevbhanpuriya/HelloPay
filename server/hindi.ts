@@ -221,3 +221,11 @@ export function findPhone(t: string[]): string | null {
   s = s.replace(/^(91|0)(?=\d{10}$)/, "");
   return /^\d{10}$/.test(s) ? s : null;
 }
+
+/** A name or place as people would write it in English: "दिल्ली" -> "Dilli", "भट्ट" -> "Bhatt". Typed English stays as typed. */
+export function romanize(raw: string): string {
+  const clean = raw.replace(/[।.,!?]/g, " ").trim();
+  if (!/[\u0900-\u097F]/.test(clean)) return clean.split(/\s+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  const r = translit(clean).toLowerCase().replace(/[^a-z\s]/g, "").replace(/aa/g, "a").replace(/ee/g, "i").replace(/oo/g, "u");
+  return r.split(/\s+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}

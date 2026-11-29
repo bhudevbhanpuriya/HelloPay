@@ -69,8 +69,13 @@ export interface VoiceResponse {
   openShikayat: string | null; // thekedarId
   state: string;
   notice: string | null; // e.g. "Sarvam unavailable, switched to browser speech"
+  suggestions: string[]; // lines the user can tap instead of speaking
+  speech: string[]; // the reply's sentences, each voiced at /api/tts?text=...
+  hangup: boolean; // he said thanks/bye: end the call after this reply
 }
 
 export interface AppConfig {
   sarvam: boolean;
+  streaming: boolean; // live speech-to-text over a WebSocket (Sarvam realtime)
+  build: string | null; // name of the current client bundle, to reload stale tabs
 }

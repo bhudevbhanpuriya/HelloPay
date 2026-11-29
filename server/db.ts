@@ -12,6 +12,7 @@ export interface Draft {
   newThekedar: { name: string; nameHi: string } | null;
   dates: string[];
   site: string | null;
+  siteHi?: string | null;
   wage: number | null;
   paid: number | null;
   paidType: PaidType;
@@ -21,13 +22,22 @@ export interface Draft {
 
 export interface CallState {
   workerId: string;
-  state: "idle" | "confirm" | "ask_field" | "complaint_confirm" | "complaint_pick" | "complaint_phone" | "complaint_phone_confirm" | "complaint_address";
+  key?: string; // worker + browser tab: each tab has its own conversation, the khata is shared
+  state: "idle" | "confirm" | "ask_field" | "complaint_confirm" | "complaint_pick" | "complaint_phone" | "complaint_phone_confirm" | "complaint_address"
+    | "add_name" | "add_site" | "add_phone" | "add_confirm";
   draft: Draft | null;
   field: "wage" | "paid" | "thekedar" | null;
   retries: number; // failed readbacks for the current draft
   unclear: number; // unclear recordings in a row
   thekedarId: string | null;
   phone: string | null;
+  newTh: NewThekedar | null; // a thekedar being added by voice
+}
+
+export interface NewThekedar {
+  name: string; nameHi: string;
+  site: string | null; siteHi: string | null; siteAsked: boolean; // "" = he said he doesn't know
+  phone: string | null; phoneAsked: boolean;
 }
 
 interface Data {
@@ -139,6 +149,27 @@ export function addThekedar(t: Thekedar) {
   save();
 }
 
+/** The thekedar this worker already has under that name, if any. */
+export function findThekedarByName(workerId: string, name: string): Thekedar | null {
+  const k = normWord(name.replace(/\s*(ji|जी)$/i, ""));
+  return thekedarsOf(workerId).find((t) => t.aliases.includes(k) || normWord(t.name) === k) ?? null;
+}
+
+/** Create a thekedar for a worker, reusing the Devanagari name of a known site when there is one. */
+export function createThekedar(workerId: string, n: { name: string; nameHi?: string; site?: string; siteHi?: string; phone?: string | null }): Thekedar {
+  const site = (n.site ?? "").trim();
+  const known = site ? data.thekedars.find((t) => t.site.toLowerCase() === site.toLowerCase()) : undefined;
+  const name = n.name.trim().replace(/\s*(ji|जी)$/i, "");
+  const t: Thekedar = {
+    id: uid("t"), workerId, name, nameHi: (n.nameHi || name).trim().replace(/\s*जी$/, ""),
+    aliases: [...new Set([normWord(name), normWord(name.split(/\s+/)[0]), normWord(name.replace(/\s+/g, ""))])].filter((x) => x.length >= 2),
+    phone: n.phone ?? null, site: known?.site ?? site, siteHi: known?.siteHi ?? (n.siteHi || site),
+    siteAliases: site ? [...new Set([normWord(site), ...(known?.siteAliases ?? [])])] : [], siteAddress: null,
+  };
+  addThekedar(t);
+  return t;
+}
+
 export function addEntries(list: Entry[]) {
   data.entries.push(...list);
   save();
@@ -150,16 +181,21 @@ export function updateThekedar(id: string, patch: Partial<Thekedar>) {
   save();
 }
 
-export function callState(workerId: string): CallState {
-  return (data.calls[workerId] ??= freshCall(workerId));
+const callKey = (workerId: string, session?: string) => (session ? `${workerId}|${session}` : workerId);
+
+export function callState(workerId: string, session?: string): CallState {
+  const k = callKey(workerId, session);
+  return (data.calls[k] ??= freshCall(workerId, session));
 }
 
-export function freshCall(workerId: string): CallState {
-  return { workerId, state: "idle", draft: null, field: null, retries: 0, unclear: 0, thekedarId: null, phone: null };
+export function freshCall(workerId: string, session?: string): CallState {
+  return { workerId, key: callKey(workerId, session), state: "idle", draft: null, field: null, retries: 0, unclear: 0, thekedarId: null, phone: null, newTh: null };
 }
 
 export function setCall(c: CallState) {
-  data.calls[c.workerId] = c;
+  const keys = Object.keys(data.calls);
+  if (keys.length > 200) for (const k of keys.slice(0, keys.length - 200)) delete data.calls[k]; // forget old tabs
+  data.calls[c.key ?? c.workerId] = c;
   save();
 }
 

@@ -14,6 +14,21 @@ export class SarvamError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/**
+ * fetch with one retry when the network itself fails (DNS hiccup, dropped
+ * connection on venue Wi-Fi). HTTP errors from Sarvam are not retried here.
+ */
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (e) {
+    if (init.signal?.aborted) throw e;
+    console.warn(`[sarvam] network: ${(e as Error & { cause?: { code?: string } }).cause?.code ?? (e as Error).message}, retrying once`);
+    await new Promise((r) => setTimeout(r, 400));
+    return fetch(url, init);
+  }
+}
+
 async function check(res: Response) {
   if (res.ok) return;
   const body = await res.text().catch(() => "");
@@ -23,13 +38,13 @@ async function check(res: Response) {
 /** Speech-to-text with saaras:v4. The browser's WebM/Opus or MP4 goes up as-is. */
 export async function stt(audio: Buffer, mime: string, keyterms: string[]): Promise<string> {
   const fd = new FormData();
-  const ext = mime.includes("mp4") || mime.includes("m4a") ? "m4a" : mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : "webm";
+  const ext = mime.includes("mp4") || mime.includes("m4a") ? "m4a" : mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : mime.includes("mpeg") || mime.includes("mp3") ? "mp3" : "webm";
   fd.append("file", new Blob([new Uint8Array(audio)], { type: mime.split(";")[0] || "audio/webm" }), `turn.${ext}`);
   fd.append("model", "saaras:v4");
   fd.append("language_code", "hi-IN");
   fd.append("mode", "codemix");
   if (keyterms.length) fd.append("keyterms", JSON.stringify(keyterms.slice(0, 50)));
-  const res = await fetch(`${BASE}/speech-to-text`, { method: "POST", headers: headers(), body: fd, signal: AbortSignal.timeout(20_000) });
+  const res = await send(`${BASE}/speech-to-text`, { method: "POST", headers: headers(), body: fd, signal: AbortSignal.timeout(20_000) });
   await check(res);
   const json = (await res.json()) as { transcript?: string };
   return (json.transcript ?? "").trim();
@@ -44,7 +59,7 @@ export async function tts(text: string): Promise<{ audio: string; mime: string }
   let last: unknown;
   for (const a of attempts) {
     try {
-      const res = await fetch(`${BASE}/text-to-speech`, {
+      const res = await send(`${BASE}/text-to-speech`, {
         method: "POST",
         headers: { ...headers(), "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -62,6 +77,21 @@ export async function tts(text: string): Promise<{ audio: string; mime: string }
     }
   }
   throw last ?? new Error("Sarvam TTS returned no audio");
+}
+
+/** Roman to Devanagari for names typed in English ("Gupta" -> "गुप्ता"), so the Hindi voice says them right. */
+export async function toDevanagari(text: string): Promise<string | null> {
+  if (!hasSarvam() || !text.trim() || /[\u0900-\u097F]/.test(text)) return null;
+  const res = await send(`${BASE}/transliterate`, {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ input: text, source_language_code: "en-IN", target_language_code: "hi-IN" }),
+    signal: AbortSignal.timeout(8000),
+  });
+  await check(res);
+  const json = (await res.json()) as { transliterated_text?: string };
+  const out = (json.transliterated_text ?? "").trim();
+  return /[\u0900-\u097F]/.test(out) ? out : null;
 }
 
 const SCHEMA = {
@@ -86,7 +116,7 @@ export async function llmExtract(text: string, thekedars: Thekedar[]): Promise<P
     "intent: log (he is telling today's or a past day's work and money), balance (asking how much is owed), complaint (thekedar is not paying), yes, no, or unknown. " +
     "wage is the daily wage (dihadi) in rupees, paid is what he actually got. Convert Hindi number words: sau=100, hazaar=1000, dedh=1.5, dhai=2.5, saade adds half, sawa adds a quarter, paune subtracts a quarter (saade teen sau=350). " +
     "Use null when not said. Do not guess. Known thekedars: " + names;
-  const res = await fetch(`${BASE}/v1/chat/completions`, {
+  const res = await send(`${BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { ...headers(), "Content-Type": "application/json" },
     body: JSON.stringify({

@@ -8,6 +8,8 @@ import type { AppConfig, VoiceResponse } from "../shared/types.ts";
 import * as db from "./db.ts";
 import * as dialog from "./dialog.ts";
 import * as sarvam from "./sarvam.ts";
+import * as tts from "./tts.ts";
+import { attachListen, streamingOn } from "./listen.ts";
 
 // Load .env if there is one (for `npm run dev`). The app runs fine without it.
 // Values are read lazily, so loading after the imports is fine.
@@ -23,6 +25,9 @@ db.load();
 const PORT = Number(process.env.PORT) || 3000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIR = process.env.CLIENT_DIR || path.join(here, "client");
+// The client bundle's file name. Tabs running an older bundle reload themselves.
+let BUILD: string | null = null;
+try { BUILD = fs.readFileSync(path.join(CLIENT_DIR, "index.html"), "utf8").match(/assets\/index-[\w-]+\.js/)?.[0] ?? null; } catch { /* dev mode */ }
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
@@ -43,7 +48,11 @@ async function readJson<T>(req: http.IncomingMessage, limit = 15 * 1024 * 1024):
     if (size > limit) throw new Error("Request too large");
     chunks.push(c as Buffer);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as T;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as T;
+  } catch {
+    throw Object.assign(new Error("Bad JSON"), { status: 400 });
+  }
 }
 
 function keyterms(workerId: string): string[] {
@@ -54,29 +63,56 @@ function keyterms(workerId: string): string[] {
   return [...terms].filter((x) => x.length <= 64).slice(0, 50);
 }
 
-/** Text to speech if Sarvam is on. null means "let the browser speak it". */
-async function speak(text: string): Promise<{ audio: string | null; notice: string | null }> {
-  if (!sarvam.hasSarvam()) return { audio: null, notice: null };
+/** GET /api/tts?text=<one sentence> returns Sarvam's voice for it, whole, so it plays without stutter. */
+async function handleTts(res: http.ServerResponse, text: string) {
+  if (!text || !sarvam.hasSarvam()) return send(res, 404, { error: "Sarvam key not set" });
   try {
-    const t = await sarvam.tts(text);
-    return { audio: `data:${t.mime};base64,${t.audio}`, notice: null };
+    const v = await tts.voice(text, "now");
+    res.writeHead(200, { "Content-Type": v.mime, "Content-Length": v.buf.length, "Cache-Control": "public, max-age=604800, immutable" });
+    res.end(v.buf);
   } catch (e) {
     console.warn("[tts]", (e as Error).message);
-    return { audio: null, notice: "Sarvam voice unavailable, using the browser's voice." };
+    send(res, 502, { error: "Sarvam voice unavailable" });
   }
 }
 
-interface VoiceBody { workerId: string; text?: string; audio?: string; mime?: string; source?: "browser" | "typed" }
+// "Gupta" -> "गुप्ता", remembered so each name is looked up once
+const spellings = new Map<string, Promise<string | null>>();
+function hindiSpelling(roman: string): Promise<string | null> {
+  const k = roman.trim().toLowerCase();
+  if (!spellings.has(k)) spellings.set(k, sarvam.toDevanagari(roman).catch(() => null));
+  return spellings.get(k)!;
+}
+
+/** Split a reply into sentences and start voicing them right away. */
+function voiced(speak: string): string[] {
+  const parts = tts.sentences(speak);
+  tts.start(parts, "now");
+  return parts;
+}
+
+interface VoiceBody { workerId: string; text?: string; audio?: string; mime?: string; source?: "browser" | "typed" | "live"; session?: string }
+const sessionOf = (s: unknown) => (typeof s === "string" && /^[\w-]{6,64}$/.test(s) ? s : undefined);
 
 async function handleVoice(body: VoiceBody): Promise<VoiceResponse> {
   const w = db.worker(body.workerId);
   if (!w) throw Object.assign(new Error("Unknown worker"), { status: 404 });
   let transcript = (body.text ?? "").trim();
-  let sttSource: VoiceResponse["sttSource"] = body.source ?? (transcript ? "typed" : "none");
+  let sttSource: VoiceResponse["sttSource"] = body.source === "live" ? "sarvam" : body.source ?? (transcript ? "typed" : "none");
   let audioUrl: string | null = null;
   let notice: string | null = null;
+  let sttMs = 0;
 
-  if (body.audio) {
+  if (body.audio && body.source === "live") {
+    const buf = Buffer.from(body.audio, "base64");
+    const mime = body.mime || "audio/webm";
+    if (w.consentAudio && buf.length > 0) {
+      const file = `${db.uid("a")}.${mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm"}`;
+      fs.writeFileSync(path.join(db.AUDIO_DIR, file), buf);
+      audioUrl = `/api/audio/${file}`;
+    }
+    sttSource = "sarvam";
+  } else if (body.audio) {
     if (!sarvam.hasSarvam()) {
       notice = "Sarvam key not set. Use browser speech or type.";
     } else {
@@ -89,26 +125,36 @@ async function handleVoice(body: VoiceBody): Promise<VoiceResponse> {
         audioUrl = `/api/audio/${file}`;
       }
       try {
+        const t0 = Date.now();
         transcript = buf.length > 1000 ? await sarvam.stt(buf, mime, keyterms(w.id)) : "";
+        sttMs = Date.now() - t0;
         sttSource = "sarvam";
       } catch (e) {
         console.warn("[stt]", (e as Error).message);
         const status = e instanceof sarvam.SarvamError ? e.status : 0;
+        // Only a bad key or no credits switches the app to browser speech. A slow or failed call just asks again.
         notice = status === 402 ? "Sarvam credits are used up. Switched to browser speech."
           : status === 403 || status === 401 ? "Sarvam key was rejected. Switched to browser speech."
-          : "Sarvam speech-to-text failed. Switched to browser speech.";
+          : "Sarvam se jawab nahi aaya. Ek baar phir boliye.";
         const reply = { speak: "माफ़ कीजिए, फिर से बोलिए।", show: "Maaf kijiye, phir se boliye." };
-        return { transcript: "", sttSource: "none", reply, audio: null, khata: db.khata(w.id), keypad: false, openShikayat: null, state: db.callState(w.id).state, notice };
+        const call = db.callState(w.id, sessionOf(body.session));
+        return { transcript: "", sttSource: "none", reply, audio: null, khata: db.khata(w.id), keypad: false, openShikayat: null, state: call.state, notice, suggestions: dialog.suggestionsFor(call), speech: voiced(reply.speak), hangup: false };
       }
     }
   }
 
   const llm = sarvam.hasSarvam() ? sarvam.llmExtract : undefined;
-  const result = await dialog.turn(w.id, transcript, audioUrl, llm);
-  const voice = await speak(result.reply.speak);
+  const session = sessionOf(body.session);
+  const result = await dialog.turn(w.id, transcript, audioUrl, llm, sarvam.hasSarvam() ? hindiSpelling : undefined, session);
+  console.log(`[turn] ${w.id} via ${sttSource}${sttMs ? ` (${sttMs} ms)` : ""}: ${JSON.stringify(transcript)} -> ${result.state}: ${result.reply.show}`);
+  // He will probably say "haan" next: get that reply's voice ready while he listens
+  const next = dialog.replyIfYes(w.id, session);
+  if (next) tts.start(tts.sentences(next), "later");
+  // The voice is fetched sentence by sentence from /api/tts; voicing has already started.
   return {
-    transcript, sttSource, reply: result.reply, audio: voice.audio, khata: db.khata(w.id),
-    keypad: result.keypad, openShikayat: result.openShikayat, state: result.state, notice: notice ?? voice.notice,
+    transcript, sttSource, reply: result.reply, audio: null, khata: db.khata(w.id),
+    keypad: result.keypad, openShikayat: result.openShikayat, state: result.state, notice, suggestions: result.suggestions,
+    speech: voiced(result.reply.speak), hangup: result.hangup,
   };
 }
 
@@ -134,7 +180,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === "/api/health") return send(res, 200, { ok: true });
-    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam() } satisfies AppConfig);
+    if (p === "/api/config" && req.method === "GET") return send(res, 200, { sarvam: sarvam.hasSarvam(), streaming: streamingOn(), build: BUILD } satisfies AppConfig);
     if (p === "/api/workers" && req.method === "GET") return send(res, 200, db.workers());
 
     let m = p.match(/^\/api\/khata\/([\w-]+)$/);
@@ -144,17 +190,72 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === "/api/greet" && req.method === "POST") {
-      const { workerId } = await readJson<{ workerId: string }>(req);
+      const { workerId, session: raw } = await readJson<{ workerId: string; session?: string }>(req);
       if (!db.worker(workerId)) return send(res, 404, { error: "Unknown worker" });
-      const reply = dialog.greet(workerId);
-      const voice = await speak(reply.speak);
-      return send(res, 200, { reply, audio: voice.audio, notice: voice.notice });
+      const session = sessionOf(raw);
+      const reply = dialog.greet(workerId, session);
+      const speech = voiced(reply.speak);
+      // Get this worker's fixed lines ready in the background, so later replies start at once
+      tts.start(dialog.standardLines(workerId).flatMap(tts.sentences), "later");
+      return send(res, 200, { reply, audio: null, notice: null, suggestions: dialog.suggestionsFor(db.callState(workerId, session)), speech });
+    }
+
+    if (p === "/api/thekedars" && req.method === "POST") {
+      const b = await readJson<{ workerId: string; name: string; site?: string; phone?: string }>(req);
+      if (!db.worker(b.workerId)) return send(res, 404, { error: "Unknown worker" });
+      const name = (b.name ?? "").trim().replace(/\s+/g, " ");
+      const site = (b.site ?? "").trim().replace(/\s+/g, " ");
+      const phone = (b.phone ?? "").replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+      if (name.length < 2 || name.length > 40) return send(res, 400, { error: "Naam likhiye (2 se 40 akshar)." });
+      if (site.length > 40) return send(res, 400, { error: "Site ka naam chhota likhiye." });
+      if (phone && phone.length !== 10) return send(res, 400, { error: "Phone number 10 ank ka hona chahiye." });
+      const dup = db.findThekedarByName(b.workerId, name);
+      if (dup) return send(res, 409, { error: `${dup.name} ji pehle se khate mein hain.` });
+      // Typed in English: get the Devanagari spelling so the Hindi voice says it right
+      const [nameHi, siteHi] = await Promise.all([hindiSpelling(name), site ? hindiSpelling(site) : Promise.resolve(null)]);
+      const t = db.createThekedar(b.workerId, { name, nameHi: nameHi ?? name, site, siteHi: siteHi ?? site, phone: phone || null });
+      console.log(`[thekedar] added for ${b.workerId}: ${t.name} (${t.nameHi}) ${t.site}`);
+      tts.start([`आज, ${t.nameHi} जी, ${t.siteHi} साइट।`, `${t.nameHi} जी का फ़ोन नंबर बोलिए।`], "later");
+      return send(res, 200, { thekedar: t, khata: db.khata(b.workerId) });
     }
 
     if (p === "/api/voice" && req.method === "POST") {
       const body = await readJson<VoiceBody>(req);
       return send(res, 200, await handleVoice(body));
     }
+
+    m = p.match(/^\/api\/thekedars\/([\w-]+)$/);
+    if (m && req.method === "PATCH") {
+      const t = db.thekedar(m[1]);
+      if (!t) return send(res, 404, { error: "Thekedar nahi mila." });
+      const b = await readJson<{ name?: string; site?: string; phone?: string }>(req);
+      const name = (b.name ?? t.name).trim().replace(/\s+/g, " ").replace(/\s*(ji|जी)$/i, "");
+      const site = (b.site ?? t.site).trim().replace(/\s+/g, " ");
+      const phone = (b.phone ?? t.phone ?? "").replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+      if (name.length < 2 || name.length > 40) return send(res, 400, { error: "Naam likhiye (2 se 40 akshar)." });
+      if (site.length > 40) return send(res, 400, { error: "Site ka naam chhota likhiye." });
+      if (phone && phone.length !== 10) return send(res, 400, { error: "Phone number 10 ank ka hona chahiye." });
+      const dup = db.findThekedarByName(t.workerId, name);
+      if (dup && dup.id !== t.id) return send(res, 409, { error: `${dup.name} ji pehle se khate mein hain.` });
+      const isDev = (x: string) => /[\u0900-\u097F]/.test(x);
+      const [nameHi, siteHi] = await Promise.all([
+        name === t.name ? Promise.resolve(t.nameHi) : isDev(name) ? Promise.resolve(name) : hindiSpelling(name),
+        site === t.site ? Promise.resolve(t.siteHi) : !site ? Promise.resolve("") : isDev(site) ? Promise.resolve(site) : hindiSpelling(site),
+      ]);
+      const { normWord } = await import("./hindi.ts");
+      db.updateThekedar(t.id, {
+        name, nameHi: nameHi ?? name, site, siteHi: siteHi ?? site, phone: phone || null,
+        aliases: [...new Set([...t.aliases, normWord(name), normWord(name.split(/\s+/)[0])])].filter((x) => x.length >= 2),
+        // a corrected site replaces the old one, so a wrong old name can't match any more
+        siteAliases: site === t.site ? t.siteAliases : site ? [normWord(site)] : [],
+      });
+      console.log(`[thekedar] changed for ${t.workerId}: ${name} (${nameHi ?? name}) site ${site}`);
+      const u = db.thekedar(t.id)!;
+      tts.start([`आज, ${u.nameHi} जी, ${u.siteHi} साइट।`, `${u.nameHi} जी का फ़ोन नंबर बोलिए।`], "later");
+      return send(res, 200, { thekedar: u, khata: db.khata(t.workerId) });
+    }
+
+    if (p === "/api/tts" && req.method === "GET") return await handleTts(res, (url.searchParams.get("text") ?? "").slice(0, 600));
 
     if (p === "/api/reset" && req.method === "POST") {
       db.reset();
@@ -177,6 +278,11 @@ const server = http.createServer(async (req, res) => {
     return send(res, err.status ?? 500, { error: err.message });
   }
 });
+
+// With a key, voice every worker's fixed lines in the background, so even the first call starts at once
+if (sarvam.hasSarvam()) for (const w of db.workers()) tts.start(dialog.standardLines(w.id).flatMap(tts.sentences), "later");
+
+attachListen(server, keyterms);
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`HelloPay running on http://localhost:${PORT}`);

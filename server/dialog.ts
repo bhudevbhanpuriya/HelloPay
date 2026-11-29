@@ -4,8 +4,8 @@
 
 import type { Entry, Reply, Thekedar } from "../shared/types.ts";
 import * as db from "./db.ts";
-import type { CallState, Draft } from "./db.ts";
-import { HINDI_1_99, amountHi, normWord, phoneHi, phoneShow, rupees } from "./hindi.ts";
+import type { CallState, Draft, NewThekedar } from "./db.ts";
+import { HINDI_1_99, amountHi, normWord, phoneHi, phoneShow, romanize, rupees } from "./hindi.ts";
 import { parse, type Parsed } from "./parse.ts";
 
 export const LABOURLINE = "1800 833 9020";
@@ -18,7 +18,13 @@ export interface TurnResult {
   keypad: boolean;
   openShikayat: string | null;
   state: string;
+  suggestions: string[];
+  hangup: boolean; // he said thanks/bye: end the call after this reply
 }
+
+/** Optional Roman -> Devanagari for names said or typed in English, so the Hindi voice says them right. */
+export type ToHindi = (s: string) => Promise<string | null>;
+const isDev = (s: string) => /[\u0900-\u097F]/.test(s);
 
 /** Optional LLM fallback, used only when the rules can't tell what was said. */
 export type LlmFallback = (text: string, thekedars: Thekedar[]) => Promise<Partial<Parsed> | null>;
@@ -51,7 +57,7 @@ function thName(d: Draft, workerId: string): Reply {
 function siteWords(d: Draft, workerId: string): Reply {
   if (!d.site) return r("", "");
   const t = db.thekedarsOf(workerId).find((x) => x.site === d.site);
-  return r(`, ${t ? t.siteHi : d.site} साइट`, `, ${d.site} site`);
+  return r(`, ${t ? t.siteHi : d.siteHi || d.site} साइट`, `, ${d.site} site`);
 }
 
 function readback(d: Draft, workerId: string): Reply {
@@ -80,6 +86,10 @@ const ASK: Record<"wage" | "paid" | "thekedar", Reply> = {
 };
 const KEYPAD = r("सही है तो एक दबाइए, गलत है तो दो।", "Sahi hai to 1 dabaiye, galat hai to 2.");
 const MENU = r("आज का काम बताइए, या पूछिए कितना बाकी है।", "Aaj ka kaam bataiye, ya poochhiye kitna baaki hai.");
+const THANKS = r("धन्यवाद! कल शाम फिर हिसाब बोलिएगा।", "Dhanyavaad! Kal shaam phir hisaab boliyega.");
+const OK = r("ठीक है।", "Theek hai.");
+const ADD_NAME = r("नए ठेकेदार का नाम बोलिए।", "Naye thekedar ka naam boliye.");
+const ADD_NAME_AGAIN = r("नाम समझ नहीं आया। सिर्फ़ नाम बोलिए, जैसे गुप्ता जी।", "Naam samajh nahi aaya. Sirf naam boliye, jaise 'Gupta ji'.");
 
 function baakiLine(t: Thekedar, workerId: string): Reply {
   const tot = db.totals(workerId).find((x) => x.thekedar.id === t.id)!;
@@ -118,7 +128,7 @@ function draftFrom(p: Parsed, text: string, audioUrl: string | null, workerId: s
   const th = ths.find((t) => t.id === thekedarId);
   return {
     thekedarId, newThekedar: thekedarId ? null : p.newThekedar, dates: p.dates ?? [db.isoDay(0)],
-    site: p.site ?? th?.site ?? null, wage: p.wage, paid: p.paid, paidType: p.paidType ?? "cash", transcript: text, audioUrl,
+    site: p.site ?? th?.site ?? null, siteHi: p.siteHi ?? th?.siteHi ?? null, wage: p.wage, paid: p.paid, paidType: p.paidType ?? "cash", transcript: text, audioUrl,
   };
 }
 
@@ -127,7 +137,7 @@ function applyCorrection(d: Draft, p: Parsed): boolean {
   let changed = false;
   if (p.thekedarId && p.thekedarId !== d.thekedarId) { d.thekedarId = p.thekedarId; d.newThekedar = null; changed = true; }
   if (p.newThekedar && !p.thekedarId) { d.newThekedar = p.newThekedar; d.thekedarId = null; changed = true; }
-  if (p.site && p.site !== d.site) { d.site = p.site; changed = true; }
+  if (p.site && p.site !== d.site) { d.site = p.site; d.siteHi = p.siteHi; changed = true; }
   if (p.dates) { d.dates = p.dates; changed = true; }
   if (p.paidType && p.paidType !== d.paidType) { d.paidType = p.paidType; changed = true; }
   if (p.replaced) {
@@ -161,12 +171,8 @@ function commit(c: CallState, status: "pakka" | "kachcha"): Thekedar | null {
   const w = db.worker(c.workerId)!;
   let th = d.thekedarId ? db.thekedar(d.thekedarId) : null;
   if (!th && d.newThekedar && status === "pakka") {
-    th = {
-      id: db.uid("t"), workerId: c.workerId, name: d.newThekedar.name, nameHi: d.newThekedar.nameHi,
-      aliases: [normWord(d.newThekedar.name)], phone: null, site: d.site ?? "", siteHi: d.site ?? "",
-      siteAliases: d.site ? [normWord(d.site)] : [], siteAddress: null,
-    };
-    db.addThekedar(th);
+    th = db.findThekedarByName(c.workerId, d.newThekedar.name)
+      ?? db.createThekedar(c.workerId, { name: d.newThekedar.name, nameHi: d.newThekedar.nameHi, site: d.site ?? "", siteHi: d.siteHi ?? d.site ?? "" });
   }
   const n = d.dates.length;
   const entries: Entry[] = d.dates.map((date, i) => ({
@@ -244,16 +250,23 @@ function startLog(c: CallState, p: Parsed, text: string, audioUrl: string | null
   return readback(c.draft, c.workerId);
 }
 
-export function greet(workerId: string): Reply {
+export function greet(workerId: string, session?: string): Reply {
   const w = db.worker(workerId)!;
-  db.setCall(db.freshCall(workerId));
+  db.setCall(db.freshCall(workerId, session));
   return r(`${w.nameHi} जी, आज का हिसाब बोलिए।`, `${w.name} ji, aaj ka hisaab boliye.`);
 }
 
-export async function turn(workerId: string, text: string, audioUrl: string | null, llm?: LlmFallback): Promise<TurnResult> {
-  const c = db.callState(workerId);
+export async function turn(workerId: string, text: string, audioUrl: string | null, llm?: LlmFallback, toHi?: ToHindi, session?: string): Promise<TurnResult> {
+  const c = db.callState(workerId, session);
   const ths = db.thekedarsOf(workerId);
   let p = parse(text, ths);
+  // Names and sites in Roman letters get a Devanagari spelling for the voice
+  const hindi = async <T extends { name: string; nameHi: string }>(n: T | null): Promise<T | null> => {
+    if (n && toHi && !isDev(n.nameHi)) n.nameHi = (await toHi(n.name).catch(() => null)) ?? n.nameHi;
+    return n;
+  };
+  await hindi(p.newThekedar);
+  if (p.site && toHi && p.siteHi && !isDev(p.siteHi) && !ths.some((t) => t.site === p.site)) p.siteHi = (await toHi(p.site).catch(() => null)) ?? p.siteHi;
   let open: string | null = null;
   let reply: Reply;
 
@@ -276,7 +289,7 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
       ? r("शांत जगह से बोलिए, या नीचे लिख कर भेजिए।", "Shaant jagah se boliye, ya neeche likh kar bhejiye.")
       : r("आवाज़ साफ़ नहीं आई, एक बार फिर बोलिए।", "Awaaz saaf nahi aayi, ek baar phir boliye.");
     db.setCall(c);
-    return { reply, keypad: c.state === "confirm" && c.retries >= 2, openShikayat: null, state: c.state };
+    return { reply, keypad: c.state === "confirm" && c.retries >= 2, openShikayat: null, state: c.state, suggestions: suggestionsFor(c), hangup: false };
   }
   c.unclear = 0;
 
@@ -290,7 +303,7 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
       if (p.intent === "balance" || p.intent === "complaint" || isNewLog) {
         abandon();
         c.state = "idle";
-        return turn(workerId, text, audioUrl, llm);
+        return turn(workerId, text, audioUrl, llm, toHi, session);
       }
       if (p.yes && !p.no && p.amounts.length === 0 && !p.thekedarId) {
         const th = commit(c, "pakka");
@@ -320,29 +333,89 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
 
     case "ask_field": {
       const d = c.draft!;
-      if (p.intent === "balance" || p.intent === "complaint") { abandon(); c.state = "idle"; return turn(workerId, text, audioUrl, llm); }
+      if (p.intent === "balance" || p.intent === "complaint") { abandon(); c.state = "idle"; return turn(workerId, text, audioUrl, llm, toHi, session); }
       const f = c.field;
-      if (f === "thekedar") {
-        if (p.thekedarId) { d.thekedarId = p.thekedarId; d.site ??= db.thekedar(p.thekedarId)!.site; }
-        else if (p.newThekedar) d.newThekedar = p.newThekedar;
-        else if (p.tokens.length <= 3) {
-          // Just a name, e.g. "Gupta" or "Gupta ji"
-          const raw = text.trim().replace(/\s*(जी|ji)\s*$/i, "").split(/\s+/)[0] ?? "";
-          const roman = p.tokens[0] ? p.tokens[0].charAt(0).toUpperCase() + p.tokens[0].slice(1) : "";
-          if (roman.length >= 3 && !/^\d/.test(roman)) d.newThekedar = { name: roman, nameHi: /[ऀ-ॿ]/.test(raw) ? raw : roman };
-        }
-        if (p.amounts.length) { if (d.wage === null && p.wage !== null) d.wage = p.wage; if (d.paid === null && p.paid !== null) d.paid = p.paid; }
-      } else if (f === "wage" || f === "paid") {
-        const v = p.amounts[0]?.value ?? (f === "paid" && (p.paid === 0 || p.no) ? 0 : null);
-        if (f === "paid" && p.paid === -1) d.paid = -1;
-        else if (v !== null) d[f] = v;
-        if (p.paidType) d.paidType = p.paidType;
-        if (f === "wage" && p.paid !== null && p.amounts.length >= 2) d.paid = p.paid;
+      const kwWage = p.tokens.some((x) => /^(dihadi|dihari|majduri|rate|roj)$/.test(x));
+      const kwPaid = p.tokens.some((x) => /^(mile|mila|mili|diye|diya|payment|kharchi|advance)$/.test(x));
+      // Keep everything new he said, not only the field we asked for
+      if (p.thekedarId) { d.thekedarId = p.thekedarId; d.newThekedar = null; d.site = p.site ?? db.thekedar(p.thekedarId)!.site; }
+      else if (p.newThekedar) { d.newThekedar = p.newThekedar; d.thekedarId = null; }
+      else if (f === "thekedar" && p.site) {
+        const bySite = db.thekedarsOf(workerId).filter((t) => t.site === p.site);
+        if (bySite.length === 1) d.thekedarId = bySite[0].id;
+      } else if (f === "thekedar") {
+        const n = await hindi(shortName(text, p)); // just a name, e.g. "Gupta" or "Gupta ji"
+        if (n) d.newThekedar = n;
       }
+      if (p.site) { d.site = p.site; d.siteHi = p.siteHi; }
+      if (p.dates) d.dates = p.dates;
+      if (p.paidType) d.paidType = p.paidType;
+      const one = p.amounts.length === 1 ? p.amounts[0].value : null;
+      if (p.amounts.length >= 2) {
+        if (p.wage !== null) d.wage = p.wage;
+        if (p.paid !== null && p.paid !== -1) d.paid = p.paid;
+      } else if (one !== null) {
+        if (kwWage && !kwPaid) d.wage = one;
+        else if (kwPaid && !kwWage) d.paid = one;
+        else if (f === "paid") d.paid = one;
+        else if (f === "wage") d.wage = one;
+        else if (d.wage === null) d.wage = one;
+        else if (d.paid === null) d.paid = one;
+      } else if (f === "paid" && (p.paid === 0 || p.no)) d.paid = 0;
+      if (p.paid === -1) d.paid = -1; // "poore mile"
       const q = validate(c);
       if (q) { reply = q; break; }
       c.state = "confirm";
       reply = readback(d, workerId);
+      break;
+    }
+
+    case "add_name": {
+      const n = c.newTh!;
+      if (p.no && !p.newThekedar) { c.state = "idle"; c.newTh = null; reply = join(OK, MENU); break; }
+      const name = await hindi(shortName(text, p));
+      if (!name) { reply = ADD_NAME_AGAIN; break; }
+      n.name = name.name; n.nameHi = name.nameHi;
+      takeAddDetails(n, p, text, false);
+      reply = addNext(c);
+      break;
+    }
+
+    case "add_site": {
+      const n = c.newTh!;
+      takeAddDetails(n, p, text, true);
+      if (n.site && toHi && !isDev(n.siteHi ?? "")) n.siteHi = (await toHi(n.site).catch(() => null)) ?? n.siteHi;
+      reply = addNext(c);
+      break;
+    }
+
+    case "add_phone": {
+      const n = c.newTh!;
+      if (p.phone) { n.phone = p.phone; n.phoneAsked = true; }
+      else if (p.no || p.tokens.includes("pata")) n.phoneAsked = true;
+      else { reply = r("दस अंक का नंबर नहीं मिला। फिर से बोलिए, या नहीं बोलिए।", "10 ank ka number nahi mila. Phir se boliye, ya 'nahi' boliye."); break; }
+      reply = addNext(c);
+      break;
+    }
+
+    case "add_confirm": {
+      const n = c.newTh!;
+      if (p.yes && !p.no) {
+        const t = db.createThekedar(workerId, { name: n.name, nameHi: n.nameHi, site: n.site ?? "", siteHi: n.siteHi ?? n.site ?? "", phone: n.phone });
+        c.newTh = null;
+        c.state = "idle";
+        reply = r(`${t.nameHi} जी खाते में जुड़ गए। अब उनके यहाँ का काम बोलिए।`, `${t.name} ji khate mein jud gaye. Ab unke yahan ka kaam boliye.`);
+        break;
+      }
+      // "nahi, naam Yadav hai" / "site Lashkar" / a new number: change it and read back again
+      const name = p.newThekedar ?? (p.no ? null : await hindi(shortName(text, p)));
+      const before = JSON.stringify(n);
+      if (name && !p.site && !p.phone) { n.name = name.name; n.nameHi = name.nameHi; }
+      if (p.site) { n.site = p.site; n.siteHi = p.siteHi ?? p.site; }
+      if (p.phone) n.phone = p.phone;
+      if (JSON.stringify(n) !== before) { reply = addReadback(n); break; }
+      c.state = "idle"; c.newTh = null;
+      reply = join(r("ठीक है, नहीं जोड़ा।", "Theek hai, nahi joda."), MENU);
       break;
     }
 
@@ -399,13 +472,180 @@ export async function turn(workerId: string, text: string, audioUrl: string | nu
     }
 
     default: {
+      if (p.intent === "thanks") { db.setCall(c); return { reply: THANKS, keypad: false, openShikayat: null, state: c.state, suggestions: [], hangup: true }; }
       if (p.intent === "balance") reply = balanceReply(workerId, p.thekedarId);
       else if (p.intent === "complaint") reply = startComplaint(c, p);
+      else if (p.intent === "add_thekedar") reply = startAdd(c, p, text);
+      else if (p.intent === "update_thekedar") reply = updateThekedarInfo(p);
       else if (p.intent === "log") reply = startLog(c, p, text, audioUrl);
       else reply = MENU;
     }
   }
 
   db.setCall(c);
-  return { reply, keypad: (c.state === "confirm" || c.state === "ask_field") && c.retries >= 2, openShikayat: open, state: c.state };
+  return { reply, keypad: (c.state === "confirm" || c.state === "ask_field") && c.retries >= 2, openShikayat: open, state: c.state, suggestions: suggestionsFor(c), hangup: false };
+}
+
+/** "Sharma ji ki site Dilli hai" / "Sharma ji ka number 98765 43210 hai" */
+function updateThekedarInfo(p: Parsed): Reply {
+  const t = db.thekedar(p.thekedarId!)!;
+  const done: Reply[] = [];
+  if (p.siteNew && p.site && p.site !== t.site) {
+    db.updateThekedar(t.id, { site: p.site, siteHi: p.siteHi ?? p.site, siteAliases: [normWord(p.site)] });
+    done.push(r(`${t.nameHi} जी की साइट अब ${p.siteHi ?? p.site}।`, `${t.name} ji ki site ab ${p.site}.`));
+  }
+  if (p.phone && p.phone !== t.phone) {
+    db.updateThekedar(t.id, { phone: p.phone });
+    done.push(r(`${t.nameHi} जी का नंबर ${phoneHi(p.phone)} लिख लिया।`, `${t.name} ji ka number ${phoneShow(p.phone)} likh liya.`));
+  }
+  if (!done.length) return r(`${t.nameHi} जी की यही जानकारी पहले से लिखी है।`, `${t.name} ji ki yahi jaankari pehle se likhi hai.`);
+  return join(OK, ...done);
+}
+
+// ---------------------------------------------------------------- adding a thekedar by voice
+
+const FILLER = /^(जी|ji|साहब|sahab|saheb|सेठ|seth|ठेकेदार|थेकेदार|thekedar|thekedaar|का|ka|की|ki|के|ke|नाम|naam|nam|है|hai|हैं|hain|था|थी|tha|thi|उनका|इनका|उनकी|इनकी|उसकी|इसकी|unka|inka|unki|inki|uski|iski|मेरे|मेरी|मेरा|तेरी|अपनी|mere|meri|mera|teri|apni|नए|नया|नई|naya|naye|nae|nayi|new|साइट|site|वाली|wali|वाले|wale|पे|पर|pe|par|में|mein|me|पास|paas|pas|वहाँ|वहां|vahan|wahan|यहाँ|यहां|yahan|जगह|jagah|तो|to|toh|बस|bas)$/i;
+
+/** A name said on its own ("Gupta", "Gupta ji", "Ram Prasad ji"). */
+function shortName(text: string, p: Parsed): { name: string; nameHi: string } | null {
+  if (p.newThekedar) return p.newThekedar;
+  if (p.tokens.length > 5 || p.amounts.length || p.yes || p.no || p.phone) return null;
+  return shortWords(text);
+}
+
+function shortWords(text: string): { name: string; nameHi: string } | null {
+  const keep = text.trim().replace(/[।.!?,]/g, " ").split(/\s+/).filter((w) => w && !FILLER.test(w)).slice(0, 2);
+  if (!keep.length) return null;
+  const roman = romanize(keep.join(" "));
+  if (roman.replace(/\s/g, "").length < 3 || /\d/.test(roman)) return null;
+  const raw = keep.join(" ");
+  return { name: roman, nameHi: /[\u0900-\u097F]/.test(raw) ? raw : roman };
+}
+
+/** Site and phone, from whatever he said while adding a thekedar. */
+function takeAddDetails(n: NewThekedar, p: Parsed, text: string, askingSite: boolean) {
+  if (p.site) { n.site = p.site; n.siteHi = p.siteHi ?? p.site; n.siteAsked = true; }
+  else if (askingSite) {
+    if (p.no || p.tokens.includes("pata")) { n.site = ""; n.siteHi = ""; }
+    else { const s = shortWords(text); if (s) { n.site = s.name; n.siteHi = s.nameHi; } }
+    n.siteAsked = true;
+  }
+  if (p.phone) { n.phone = p.phone; n.phoneAsked = true; }
+}
+
+function startAdd(c: CallState, p: Parsed, text: string): Reply {
+  const n: NewThekedar = { name: "", nameHi: "", site: null, siteHi: null, siteAsked: false, phone: null, phoneAsked: false };
+  if (p.newThekedar) { n.name = p.newThekedar.name; n.nameHi = p.newThekedar.nameHi; }
+  takeAddDetails(n, p, text, false);
+  c.newTh = n;
+  return addNext(c);
+}
+
+/** Ask for whatever is still missing, or read it all back. */
+function addNext(c: CallState): Reply {
+  const n = c.newTh!;
+  if (!n.name) { c.state = "add_name"; return ADD_NAME; }
+  const dup = db.findThekedarByName(c.workerId, n.name);
+  if (dup) {
+    c.state = "idle"; c.newTh = null;
+    return r(`${dup.nameHi} जी पहले से आपके खाते में हैं। उनके यहाँ का काम बोलिए।`, `${dup.name} ji pehle se aapke khate mein hain. Unke yahan ka kaam boliye.`);
+  }
+  if (!n.siteAsked) { c.state = "add_site"; return r(`${n.nameHi} जी की साइट कहाँ है?`, `${n.name} ji ki site kahan hai?`); }
+  if (!n.phoneAsked) { c.state = "add_phone"; return r(`${n.nameHi} जी का फ़ोन नंबर बोलिए, या नहीं बोलिए।`, `${n.name} ji ka phone number boliye, ya 'nahi' boliye.`); }
+  c.state = "add_confirm";
+  return addReadback(n);
+}
+
+function addReadback(n: NewThekedar): Reply {
+  const site = n.site ? r(`, ${n.siteHi || n.site} साइट`, `, ${n.site} site`) : r("", "");
+  const ph = n.phone ? r(`, नंबर ${phoneHi(n.phone)}`, `, number ${phoneShow(n.phone)}`) : r("", "");
+  return r(`नए ठेकेदार ${n.nameHi} जी${site.speak}${ph.speak}। जोड़ दूँ?`, `Naye thekedar ${n.name} ji${site.show}${ph.show}. Jod doon?`);
+}
+
+/** What HelloPay will say if he says "haan" to the question just asked, so that voice can be ready in time. */
+export function replyIfYes(workerId: string, session?: string): string | null {
+  const c = db.callState(workerId, session);
+  if (c.state === "confirm" && c.draft && c.draft.wage !== null) {
+    const d = c.draft;
+    const th = d.thekedarId ? db.thekedar(d.thekedarId) : null;
+    const name = th ? th.nameHi : d.newThekedar?.nameHi;
+    if (!name) return null;
+    const before = th ? db.totals(workerId).find((x) => x.thekedar.id === th.id)?.baaki ?? 0 : 0;
+    const wage = d.wage ?? 0;
+    const paid = d.paid === -1 ? wage * d.dates.length : d.paid ?? 0;
+    const after = before + wage * d.dates.length - paid;
+    const tail = after > 0 ? `${name} जी पे अब कुल ${amountHi(after)} बाकी।` : after < 0 ? `${name} जी से ${amountHi(-after)} एडवांस लिया हुआ है।` : `${name} जी का हिसाब बराबर है।`;
+    return `पक्का हो गया। ${tail}`;
+  }
+  if (c.state === "add_confirm" && c.newTh?.name) return `${c.newTh.nameHi} जी खाते में जुड़ गए। अब उनके यहाँ का काम बोलिए।`;
+  return null;
+}
+
+/** Every fixed line HelloPay says, so the voice can be ready before it is needed. */
+export function standardLines(workerId: string): string[] {
+  const ths = db.thekedarsOf(workerId);
+  const lines = [
+    MENU, THANKS, OK, KEYPAD, ADD_NAME, ADD_NAME_AGAIN, ASK.wage, ASK.paid, ASK.thekedar,
+    r("इन दिनों में कुल कितने पैसे मिले?", ""), r("आवाज़ साफ़ नहीं आई, एक बार फिर बोलिए।", ""), r("शांत जगह से बोलिए, या नीचे लिख कर भेजिए।", ""),
+    r("माफ़ कीजिए, फिर से बोलिए।", ""), r("पक्का हो गया।", ""), r("सही है?", ""), r("पर्चा बना दूँ?", ""),
+    r("क्या गलत है? बोलिए, जैसे मिले चार सौ।", ""), r("सही है तो हाँ बोलिए, गलत है तो नहीं।", ""),
+    r("किस ठेकेदार की शिकायत करनी है?", ""), r("साइट का पता बोलिए।", ""), r("नंबर फिर से बोलिए।", ""),
+    r("दस अंक का नंबर नहीं मिला। फिर से बोलिए, या नहीं बोलिए।", ""), r("अभी किसी ठेकेदार पे कुछ बाकी नहीं है।", ""),
+    r(`पर्चा तैयार है। इंडिया लेबरलाइन का नंबर है ${LABOURLINE_HI}।`, ""), r("ठीक है, नहीं जोड़ा।", ""),
+  ].map((x) => x.speak);
+  for (const t of ths) {
+    if (t.site) lines.push(`आज, ${t.nameHi} जी, ${t.siteHi} साइट।`, `कल, ${t.nameHi} जी, ${t.siteHi} साइट।`);
+    lines.push(`${t.nameHi} जी का फ़ोन नंबर बोलिए।`);
+  }
+  const w = db.worker(workerId);
+  if (w) lines.push(`${w.nameHi} जी, आज का हिसाब बोलिए।`);
+  return lines;
+}
+
+/** Lines the worker can tap instead of speaking, fitting what we just asked. */
+export function suggestionsFor(c: CallState): string[] {
+  const ths = db.thekedarsOf(c.workerId);
+  const first = ths.find((t) => t.site) ?? ths[0];
+  const owing = db.totals(c.workerId).filter((x) => x.baaki > 0).sort((x, y) => y.baaki - x.baaki);
+  const d = c.draft;
+  switch (c.state) {
+    case "confirm": {
+      const fix = d?.paid ? `${d.paid} nahi, ${d.paid + 100}` : d?.wage ? `Dihadi ${d.wage + 50}` : null;
+      return ["Haan", "Nahi", ...(fix ? [fix] : [])];
+    }
+    case "ask_field":
+      if (c.field === "wage") return ["600 dihadi", "Saade paanch sau"];
+      if (c.field === "paid") return ["300 mile", "Kuch nahi mila", "Poore mile"];
+      return ths.slice(0, 3).map((t) => `${t.name} ji`);
+    case "complaint_confirm":
+    case "complaint_phone_confirm":
+      return ["Haan", "Nahi"];
+    case "complaint_pick":
+      return owing.map((x) => `${x.thekedar.name} ji`);
+    case "complaint_phone":
+      return ["98765 43210", "Nahi pata"];
+    case "complaint_address":
+      return ["Shiv Mandir ke paas, Morar"];
+    case "add_name":
+      return ["Gupta ji", "Yadav ji"];
+    case "add_site":
+      return ["Lashkar", "Nahi pata"];
+    case "add_phone":
+      return ["98270 12345", "Nahi pata"];
+    case "add_confirm":
+      return ["Haan", "Nahi"];
+    default:
+      if (!first) return ["Naya thekedar jodna hai", "Mera kitna baaki hai?"];
+      {
+        // the newest thekedar first, so a just-added one is easy to log against
+        const latest = [...ths].reverse().find((t) => t.site && t.id.startsWith("t_")) ?? first;
+        return [
+          `Aaj ${latest.name} ki ${latest.site} site, 600 dihadi, 300 mile`,
+          "Mera kitna baaki hai?",
+          `${(owing[0]?.thekedar ?? first).name} paise nahi de raha`,
+          "Naya thekedar jodna hai",
+          "Bas, dhanyavaad",
+        ];
+      }
+  }
 }

@@ -2,10 +2,10 @@
 // and Roman (typed) input alike, because everything is matched after translit + normWord.
 
 import type { PaidType, Thekedar } from "../shared/types.ts";
-import { findNumbers, findPhone, normWord, translit, type NumberHit } from "./hindi.ts";
+import { findNumbers, findPhone, normWord, romanize, translit, type NumberHit } from "./hindi.ts";
 import { isoDay } from "./db.ts";
 
-export type Intent = "log" | "balance" | "complaint" | "yes" | "no" | "unknown" | "empty";
+export type Intent = "log" | "balance" | "complaint" | "add_thekedar" | "update_thekedar" | "thanks" | "yes" | "no" | "unknown" | "empty";
 
 export interface Parsed {
   intent: Intent;
@@ -13,6 +13,8 @@ export interface Parsed {
   thekedarId: string | null;
   newThekedar: { name: string; nameHi: string } | null;
   site: string | null;
+  siteHi: string | null; // the site as spoken, when it came in Devanagari
+  siteNew: boolean; // a site name we didn't know before
   dates: string[] | null; // null = not mentioned
   wage: number | null;
   paid: number | null;
@@ -38,15 +40,18 @@ export function tokenize(text: string): Tok[] {
       .filter(Boolean);
     for (const p of parts) {
       const t = normWord(p);
-      if (t && !/^(rs|rupay|rupaye|rupe|rupye|rupaya|rupees?)$/.test(t)) out.push({ t, raw });
+      if (t && !/^(rs|rupay|rupaye|rupae|rupe|rupye|rupaya|rupaiya|rupaiye|rupiya|rupees?)$/.test(t)) out.push({ t, raw });
     }
   }
   return out;
 }
 
 const set = (...w: string[]) => new Set(w.map(normWord));
-const YES = set("haan", "han", "ha", "haa", "hanji", "haanji", "sahi", "theek", "thik", "bilkul", "yes", "ok", "okay", "hmm", "1", "pakka", "correct");
-const NO = set("nahi", "nahin", "nhi", "nai", "na", "galat", "no", "2", "wrong", "mat");
+const YES = set("haan", "han", "ha", "haa", "hanji", "haanji", "sahi", "theek", "thik", "bilkul", "yes", "ok", "okay", "hmm", "1", "pakka", "correct",
+  "acha", "achha", "accha", "bana", "banao", "banaiye", "banado", "jodo", "jod", "jodiye");
+const NO = set("nahi", "nahin", "nhi", "na", "galat", "no", "2", "wrong", "mat", "rahne", "rehne");
+const NEW_WORDS = set("naya", "naye", "nae", "nai", "nayi", "nai", "nya", "new");
+const THANKS = set("dhanyavad", "dhanyavaad", "dhanyawad", "shukriya", "sukriya", "thanks", "thank", "thankyou", "bye", "alvida");
 const WAGE_KW = set("dihadi", "dihari", "diharhi", "dehadi", "majduri", "majdoori", "majuri", "rate", "roj", "roz", "rojana", "wage", "hajri", "hajiri", "kamai");
 const PAID_KW = set("mile", "mila", "mili", "diye", "diya", "di", "payment", "paid", "advance", "kharchi", "kharcha", "upi", "nakad", "cash", "udhar", "liye", "liya", "aaye", "aye");
 const NOT_MONEY_AFTER = set("din", "tarikh", "baje", "ghante", "ghanta", "log", "aadmi", "admi", "saal", "number", "mahine", "hafte", "bje");
@@ -55,8 +60,16 @@ const STOP = set(
   "kaam", "kam", "kiya", "kara", "mera", "meri", "mere", "main", "maine", "hum", "humne", "thekedar", "thekedaar", "ji", "sahab", "seth",
   "dihadi", "paise", "paisa", "mile", "mila", "thi", "tha", "the", "hai", "hain", "roz", "aur", "yahan", "yaha", "paas", "pas", "naya",
   "nahi", "haan", "ek", "do", "teen",
+  // "new", "this", "his", "name" and friends are never a name: "ye naye thekedar hain, inka naam Gupta hai"
+  "naye", "nae", "nai", "nayi", "nya", "new", "ye", "yah", "yeh", "ve", "vo", "woh", "voh", "is", "us", "inka", "unka", "inke", "unke",
+  "iska", "uska", "naam", "nam", "koi", "dusre", "doosre", "purane", "purana", "apne", "apna", "hamare", "hamara", "vahan", "vaha", "jagah",
+  "sham", "subah", "raat", "dopahar", "bhi", "to", "toh", "phir", "fir", "abhi", "bas", "jodna", "jodo", "add", "karna", "karo", "hai", "tha",
+  // "unki site", "meri site", "apni site", "kaunsi site": a site is feminine, so these come before it
+  "men", "unki", "unaki", "inki", "inaki", "uski", "usaki", "iski", "isaki", "meri", "teri", "tumhari", "hamari", "apni", "apani", "kisi", "kis",
+  "kaun", "kaunsi", "jis", "jo", "dusri", "doosri", "purani", "vahi", "wahi", "yahi", "uska", "iska", "uske", "iske", "ghar", "unhone", "maine",
 );
 const THEKEDAR_WORD = /^th?[ei]+k[ei]?da?r$/;
+const AFTER_KE = /^(yahan|yaha|yha|vahan|vaha|wahan|waha|pas|paas|site|sait|sath|saath|liye|ghar)$/;
 const COMPLAINT_WORDS = set("shikayat", "sikayat", "complaint", "komplen", "parcha", "parchi", "labourline", "leberlain", "helpline");
 const BALANCE_WORDS = set("baki", "baaki", "bakaya", "bacha", "bache", "lena", "lene", "hisab", "hisaab", "balance");
 
@@ -106,23 +119,44 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
   const t = toks.map((x) => x.t);
   const has = (s: Set<string>) => t.some((x) => s.has(x));
 
+  // "जी" on its own is a polite yes, but "Sharma ji" is a name
+  const justJi = t.length <= 2 && t.length > 0 && t.every((x) => x === "ji" || YES.has(x));
   const p: Parsed = {
-    intent: "unknown", tokens: t, thekedarId: null, newThekedar: null, site: null, dates: parseDates(t),
+    intent: "unknown", tokens: t, thekedarId: null, newThekedar: null, site: null, siteHi: null, siteNew: false, dates: parseDates(t),
     wage: null, paid: null, paidType: paidTypeOf(t), amounts: [], replaced: null, phone: findPhone(t),
-    yes: has(YES) && !has(NO), no: has(NO),
+    yes: (has(YES) || justJi) && !has(NO), no: has(NO),
   };
   if (t.length === 0) { p.intent = "empty"; return p; }
 
   // Thekedar and site. The last mention wins, so "Sharma nahi, Verma" picks Verma.
   for (let i = 0; i < t.length; i++) {
     const tok = t[i];
+    if (STOP.has(tok)) continue; // "उनकी", "site", "ji"... never a name, even if old data says so
     const th = thekedars.find((x) => x.aliases.includes(tok) || x.aliases.includes(tok.replace(/ji$/, "")));
     if (th) p.thekedarId = th.id;
     const st = thekedars.find((x) => x.siteAliases.includes(tok));
-    if (st) p.site = st.site;
+    if (st) { p.site = st.site; p.siteHi = st.siteHi; }
   }
+  const nameAt = (i: number) => {
+    const cand = t[i];
+    if (!cand || STOP.has(cand) || NEW_WORDS.has(cand) || /^\d/.test(cand) || cand.length < 3) return null;
+    if (thekedars.some((x) => x.siteAliases.includes(cand)) || weekdayOf(cand) !== null || WAGE_KW.has(cand) || PAID_KW.has(cand) || THEKEDAR_WORD.test(cand)) return null;
+    const raw = toks[i].raw.replace(/जी[।.]?$/, "").replace(/[।.]$/, "");
+    const shown = romanize(raw) || cand.charAt(0).toUpperCase() + cand.slice(1);
+    return { name: shown, nameHi: /[\u0900-\u097F]/.test(raw) ? raw : shown };
+  };
   if (!p.thekedarId) {
-    // A name we don't know: "Gupta thekedar", "Gupta ke yahan", "Gupta ji ki site"
+    // "inka naam Gupta hai" / "naam hai Gupta ji" / "Gupta naam hai"
+    const ni = t.findIndex((x) => x === "nam" || x === "naam");
+    if (ni >= 0) {
+      let start = t[ni + 1] === "hai" || t[ni + 1] === "he" ? ni + 2 : ni + 1;
+      // "naam Yadav nahi, Jadhav hai": the name after the last "nahi" wins
+      for (let j = t.length - 2; j > ni; j--) if (NO.has(t[j])) { start = j + 1; break; }
+      p.newThekedar = nameAt(start) ?? nameAt(ni - 1);
+    }
+  }
+  if (!p.thekedarId && !p.newThekedar) {
+    // A name we don't know: "Gupta thekedar", "Gupta ke yahan", "Gupta ji ke vahan", "Gupta ji ki site"
     for (let i = 0; i < t.length; i++) {
       const cand = t[i];
       if (STOP.has(cand) || /^\d/.test(cand) || cand.length < 3 || thekedars.some((x) => x.siteAliases.includes(cand))) continue;
@@ -133,24 +167,37 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
       const looksLikeName =
         THEKEDAR_WORD.test(n1) ||
         (n1 === "ji" && THEKEDAR_WORD.test(n2)) ||
-        ((afterJi === "ke" || afterJi === "ki") && /^(yahan|yaha|yha|pas|site|sait|paas)$/.test(afterJi2));
-      if (looksLikeName) {
-        const raw = toks[i].raw;
-        const roman = cand.charAt(0).toUpperCase() + cand.slice(1);
-        p.newThekedar = { name: roman, nameHi: /[ऀ-ॿ]/.test(raw) ? raw.replace(/जी$/, "") : roman };
-        break;
-      }
+        ((afterJi === "ke" || afterJi === "ki") && AFTER_KE.test(afterJi2));
+      const named = looksLikeName ? nameAt(i) : null;
+      if (named) { p.newThekedar = named; break; }
     }
   }
   if (!p.site) {
-    // "X wali site" / "X site" where X is not a known site
-    for (let i = 1; i < t.length; i++) {
-      if (/^(site|sait)$/.test(t[i])) {
-        const prev = /^(vali|wali|vale|wale|vala|wala)$/.test(t[i - 1]) ? t[i - 2] : t[i - 1];
-        if (prev && !STOP.has(prev) && !/^\d/.test(prev) && prev.length >= 3 && !thekedars.some((x) => x.aliases.includes(prev))) {
-          p.site = prev.charAt(0).toUpperCase() + prev.slice(1);
-        }
-      }
+    // A site we don't know yet. People say it before or after the word "site":
+    // "Lashkar wali site", "Lashkar site", "site Dilli hai", "site ka naam Hazira", "unki site hai, Hazira"
+    const okSite = (x: string | undefined) =>
+      !!x && !STOP.has(x) && !NEW_WORDS.has(x) && !/^\d/.test(x) && x.length >= 3 && weekdayOf(x) === null && !THEKEDAR_WORD.test(x)
+      && !WAGE_KW.has(x) && !PAID_KW.has(x) && !YES.has(x) && !NO.has(x) && !thekedars.some((th) => th.aliases.includes(x))
+      && x !== normWord(p.newThekedar?.name ?? "");
+    const setSite = (from: number, to: number) => {
+      const raw = toks.slice(from, to + 1).map((k) => k.raw.replace(/[।.,]$/, "")).filter((v, k, arr) => arr.indexOf(v) === k).join(" ");
+      p.site = romanize(raw);
+      p.siteHi = /[\u0900-\u097F]/.test(raw) ? raw : p.site;
+      p.siteNew = true;
+    };
+    const SKIP = /^(hai|he|ka|ki|ke|nam|naam|ye|yah|to|toh|bhi|is|ab|abhi|vala|wala|vali|wali)$/;
+    const PLACE_END = /^(me|men|mein|pe|par|hai|he|tha|thi|ke|ki|ka|se)$/;
+    for (let i = 0; i < t.length && !p.site; i++) {
+      if (!/^(site|sait)$/.test(t[i])) continue;
+      const before = /^(vali|wali|vale|wale|vala|wala)$/.test(t[i - 1] ?? "") ? i - 2 : i - 1;
+      if (okSite(t[before])) { setSite(before, before); break; }
+      let j = i + 1;
+      while (j < t.length && SKIP.test(t[j])) j++;
+      if (okSite(t[j])) setSite(j, okSite(t[j + 1]) && !PLACE_END.test(t[j + 1]) ? j + 1 : j); // two-word places: "Phool Bagh"
+    }
+    // "Lashkar mein kaam kiya", "Hazira pe kaam"
+    for (let i = 0; i + 2 < t.length && !p.site; i++) {
+      if (/^(me|men|mein|pe|par)$/.test(t[i + 1]) && t[i + 2] === "kam" && okSite(t[i])) setSite(i, i); // "में" reads as "men"
     }
   }
 
@@ -196,12 +243,20 @@ export function parse(text: string, thekedars: Thekedar[]): Parsed {
     (has(BALANCE_WORDS) && nums.length === 0 && !p.thekedarId && !complaint) ||
     /\bhisa?b (bata|sunao|batao|bataiye)/.test(say);
   const logLike = nums.length > 0 || p.wage !== null || t.some((x) => /^(kam|dihadi|dihari|mile|mila)$/.test(x)) || !!p.newThekedar;
+  // "naya thekedar jodna hai", "ye naye thekedar hain", "new thekedar add karo"
+  const addThekedar = t.some((x) => THEKEDAR_WORD.test(x)) && (has(NEW_WORDS) || t.some((x) => /^(jodna|jodo|jod|add|banana|likho|likhna)$/.test(x)));
+  // "Sharma ji ki site Dilli hai", "Sharma ji ka number 98765 43210 hai": details, not work
+  const workWords = t.some((x) => /^(kam|kiya|dihadi|dihari|mile|mila|diye|diya|majduri|rate|roj)$/.test(x));
+  const updateThekedar = !!p.thekedarId && !workWords && (p.siteNew || !!p.phone);
 
-  if (complaint) p.intent = "complaint";
+  if (has(THANKS) && nums.length === 0 && !p.thekedarId) p.intent = "thanks";
+  else if (addThekedar && nums.length === 0) p.intent = "add_thekedar";
+  else if (complaint) p.intent = "complaint";
+  else if (updateThekedar) p.intent = "update_thekedar";
   else if (balance) p.intent = "balance";
   else if (logLike || (p.thekedarId && p.dates)) p.intent = "log";
   else if (p.yes) p.intent = "yes";
   else if (p.no) p.intent = "no";
-  else if (p.thekedarId) p.intent = "log";
+  else if (p.thekedarId || p.site) p.intent = "log"; // "Thatipur mein" alone still starts an entry
   return p;
 }

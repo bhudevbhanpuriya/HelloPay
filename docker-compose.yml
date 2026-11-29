@@ -8,4 +8,10 @@ services:
       # Docker Compose reads it from .env if that file exists, and it is fine if it doesn't.
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
       - PORT=3000
+    volumes:
+      # Sarvam voice clips, kept across rebuilds so the same line is never paid for twice
+      - voice-cache:/app/data/tts
     restart: unless-stopped
+
+volumes:
+  voice-cache:
