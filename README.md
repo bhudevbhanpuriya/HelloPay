@@ -2,6 +2,11 @@
 
 **A wage diary that daily wage workers fill by speaking.**
 
+> [!IMPORTANT]
+> **[Try the live HelloPay demo](https://picks-mitchell-proposed-upon.trycloudflare.com)**
+>
+> Open in Chrome or Edge to try Hindi voice input, or type a sample entry. If the temporary demo link is offline, [run HelloPay locally](#run-it).
+
 Every evening the worker can speak two lines to record a day’s work and see what is still owed. HelloPay runs in the browser and supports an optional missed-call line for registered phones.
 
 > **HelloPay:** "Ramesh ji, aaj ka hisaab boliye."
