@@ -1,9 +1,9 @@
 # HelloPay
 
-## [Try the live HelloPay demo](https://picks-mitchell-proposed-upon.trycloudflare.com)
+## [Try the live HelloPay demo](https://hellopay-wage-diary.flowingpalm33.chatgpt.site)
 
 > [!IMPORTANT]
-> **Open in Chrome or Edge** to try Hindi voice input, or type a sample entry. If the temporary demo link is offline, [run HelloPay locally](#run-it).
+> **Open in Chrome or Edge** to try Hindi voice input, or type a sample entry. The hosted demo saves changes to sample records in the current browser tab. [Run the Docker app locally](#run-it) to configure Sarvam or the missed-call line.
 
 **A wage diary that daily wage workers fill by speaking.**
 
