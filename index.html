@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="hi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f7f4" />
+    <script>
+      try {
+        if (localStorage.getItem("hp-theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch {
+        // The browser may block storage.
+      }
+    </script>
+    <meta name="description" content="HelloPay: a wage diary that daily wage workers fill by speaking." />
+    <title>HelloPay</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="/HelloPay/assets/index-LWHbzTyP.js"></script>
+    <link rel="stylesheet" crossorigin href="/HelloPay/assets/index-DknDafo1.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

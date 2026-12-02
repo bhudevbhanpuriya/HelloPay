@@ -1,0 +1,6 @@
+HelloPay's browser audio uses the eSpeak NG 1.0.2 npm package under the GNU GPL v3 or later.
+
+Browser build and build instructions: https://github.com/ianmarmour/espeak-ng.js
+Speech synthesizer source: https://github.com/espeak-ng/espeak-ng
+Package version: https://www.npmjs.com/package/espeak-ng/v/1.0.2
+Licence: espeak-ng-license.txt
